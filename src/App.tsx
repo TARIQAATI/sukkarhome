@@ -1,0 +1,432 @@
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
+import {
+  Activity,
+  ArrowDownLeft,
+  ArrowUpLeft,
+  BarChart3,
+  BellRing,
+  Bluetooth,
+  Camera,
+  Check,
+  ChevronLeft,
+  CircleHelp,
+  ClipboardList,
+  Clock3,
+  Download,
+  Droplets,
+  FileText,
+  HeartPulse,
+  Info,
+  LayoutDashboard,
+  Menu,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ScanLine,
+  Settings2,
+  ShieldCheck,
+  Trash2,
+  Utensils,
+  X,
+} from 'lucide-react'
+
+type Tag = 'صيام' | 'قبل الطعام' | 'بعد الطعام'
+type View = 'overview' | 'log' | 'add' | 'insights'
+type BluetoothState = 'idle' | 'connecting' | 'unsupported' | 'ready'
+
+type Reading = {
+  id: string
+  date: string
+  time: string
+  value: number
+  meal: string
+  foodType: string
+  carbs: string
+  tag: Tag
+  notes: string
+  source?: string
+}
+
+type FormState = Omit<Reading, 'id' | 'value'> & { value: string }
+
+const storageKey = 'sukkarhome-readings-v1'
+const tagOptions: Tag[] = ['صيام', 'قبل الطعام', 'بعد الطعام']
+const foodOptions = ['منزلي', 'خبز وحبوب', 'أرز ومعكرونة', 'فواكه', 'حلويات', 'مشروبات', 'مطعم', 'أخرى']
+
+const toInputDate = (date: Date) => {
+  const offset = date.getTimezoneOffset()
+  return new Date(date.getTime() - offset * 60_000).toISOString().slice(0, 10)
+}
+
+const formatDate = (date: string) =>
+  new Intl.DateTimeFormat('ar-SA', { weekday: 'short', day: 'numeric', month: 'short' }).format(
+    new Date(`${date}T12:00:00`),
+  )
+
+const formatLongDate = (date: string) =>
+  new Intl.DateTimeFormat('ar-SA', { weekday: 'long', day: 'numeric', month: 'long' }).format(
+    new Date(`${date}T12:00:00`),
+  )
+
+const daysAgo = (days: number) => {
+  const date = new Date()
+  date.setDate(date.getDate() - days)
+  return toInputDate(date)
+}
+
+const seedReadings = (): Reading[] => [
+  { id: 'demo-1', date: daysAgo(0), time: '08:10', value: 104, meal: 'قهوة بدون سكر وقطعة خبز أسمر', foodType: 'خبز وحبوب', carbs: '18', tag: 'صيام', notes: 'نوم جيد', source: 'تجريبي' },
+  { id: 'demo-2', date: daysAgo(0), time: '14:05', value: 126, meal: 'أرز مع دجاج وسلطة', foodType: 'أرز ومعكرونة', carbs: '54', tag: 'قبل الطعام', notes: '', source: 'تجريبي' },
+  { id: 'demo-3', date: daysAgo(0), time: '16:10', value: 139, meal: 'بعد الغداء بساعتين', foodType: 'منزلي', carbs: '54', tag: 'بعد الطعام', notes: '', source: 'تجريبي' },
+  { id: 'demo-4', date: daysAgo(1), time: '08:20', value: 112, meal: 'بيض وخضار', foodType: 'منزلي', carbs: '9', tag: 'صيام', notes: '', source: 'تجريبي' },
+  { id: 'demo-5', date: daysAgo(2), time: '13:40', value: 118, meal: 'شوربة وعدس', foodType: 'منزلي', carbs: '31', tag: 'قبل الطعام', notes: '', source: 'تجريبي' },
+  { id: 'demo-6', date: daysAgo(3), time: '08:00', value: 97, meal: '—', foodType: 'منزلي', carbs: '0', tag: 'صيام', notes: '', source: 'تجريبي' },
+  { id: 'demo-7', date: daysAgo(4), time: '20:30', value: 145, meal: 'وجبة عائلية', foodType: 'أرز ومعكرونة', carbs: '67', tag: 'بعد الطعام', notes: 'قراءة أعلى قليلاً', source: 'تجريبي' },
+  { id: 'demo-8', date: daysAgo(5), time: '08:15', value: 108, meal: 'جبن وخبز أسمر', foodType: 'خبز وحبوب', carbs: '22', tag: 'صيام', notes: '', source: 'تجريبي' },
+  { id: 'demo-9', date: daysAgo(6), time: '14:20', value: 121, meal: 'سمك وخضار', foodType: 'منزلي', carbs: '18', tag: 'قبل الطعام', notes: '', source: 'تجريبي' },
+]
+
+const createEmptyForm = (): FormState => {
+  const now = new Date()
+  return {
+    date: toInputDate(now),
+    time: now.toTimeString().slice(0, 5),
+    value: '',
+    meal: '',
+    foodType: 'منزلي',
+    carbs: '',
+    tag: 'صيام',
+    notes: '',
+  }
+}
+
+const sortReadings = (items: Reading[]) =>
+  [...items].sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`))
+
+const readStored = (): Reading[] => {
+  try {
+    const saved = localStorage.getItem(storageKey)
+    if (saved) return sortReadings(JSON.parse(saved) as Reading[])
+  } catch {
+    // Continue with demo data if storage is unavailable.
+  }
+  return seedReadings()
+}
+
+const getValueTone = (value: number) => {
+  if (value < 70) return 'low'
+  if (value <= 140) return 'good'
+  if (value <= 180) return 'watch'
+  return 'high'
+}
+
+const tagClass = (tag: Tag) => {
+  if (tag === 'صيام') return 'tag tag-fast'
+  if (tag === 'قبل الطعام') return 'tag tag-before'
+  return 'tag tag-after'
+}
+
+function App() {
+  const [readings, setReadings] = useState<Reading[]>(readStored)
+  const [view, setView] = useState<View>('overview')
+  const [period, setPeriod] = useState<7 | 60 | 90>(7)
+  const [form, setForm] = useState<FormState>(createEmptyForm)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [toast, setToast] = useState('')
+  const [bluetoothState, setBluetoothState] = useState<BluetoothState>('idle')
+  const [cameraFile, setCameraFile] = useState('')
+  const cameraInput = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    localStorage.setItem(storageKey, JSON.stringify(readings))
+  }, [readings])
+
+  useEffect(() => {
+    if (!toast) return
+    const timeout = window.setTimeout(() => setToast(''), 3200)
+    return () => window.clearTimeout(timeout)
+  }, [toast])
+
+  const today = toInputDate(new Date())
+  const weekReadings = useMemo(() => {
+    const limit = new Date()
+    limit.setHours(0, 0, 0, 0)
+    limit.setDate(limit.getDate() - 6)
+    return readings.filter((reading) => new Date(`${reading.date}T23:59:59`) >= limit)
+  }, [readings])
+
+  const previousWeekReadings = useMemo(() => {
+    const end = new Date()
+    end.setHours(0, 0, 0, 0)
+    end.setDate(end.getDate() - 7)
+    const start = new Date(end)
+    start.setDate(start.getDate() - 6)
+    return readings.filter((reading) => {
+      const date = new Date(`${reading.date}T23:59:59`)
+      return date >= start && date < new Date(`${toInputDate(end)}T23:59:59`)
+    })
+  }, [readings])
+
+  const periodReadings = useMemo(() => {
+    const limit = new Date()
+    limit.setHours(0, 0, 0, 0)
+    limit.setDate(limit.getDate() - (period - 1))
+    return readings.filter((reading) => new Date(`${reading.date}T23:59:59`) >= limit)
+  }, [period, readings])
+
+  const stats = useMemo(() => {
+    const values = periodReadings.map((item) => item.value)
+    const average = values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0
+    const low = values.length ? Math.min(...values) : 0
+    const high = values.length ? Math.max(...values) : 0
+    const a1c = average ? ((average + 46.7) / 28.7).toFixed(1) : '—'
+    return { average, low, high, a1c }
+  }, [periodReadings])
+
+  const trendPercent = useMemo(() => {
+    if (!stats.average || !previousWeekReadings.length) return null
+    const previousAverage = Math.round(previousWeekReadings.reduce((sum, reading) => sum + reading.value, 0) / previousWeekReadings.length)
+    return previousAverage ? Math.round(((stats.average - previousAverage) / previousAverage) * 100) : null
+  }, [previousWeekReadings, stats.average])
+
+  const dailyCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    weekReadings.forEach((reading) => {
+      counts[reading.date] = (counts[reading.date] ?? 0) + 1
+    })
+    return counts
+  }, [weekReadings])
+
+  const daysWithReadings = Object.keys(dailyCounts).length
+  const missingDays = Math.max(0, 7 - daysWithReadings)
+  const hasDailyLimit = Object.values(dailyCounts).some((count) => count > 3)
+  const weeklyPercent = Math.min(100, Math.round((weekReadings.length / 21) * 100))
+  const latest = [...readings].sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`))[0]
+
+  const chartData = useMemo(() => {
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = new Date()
+      date.setDate(date.getDate() - (6 - index))
+      const key = toInputDate(date)
+      const dayReadings = weekReadings.filter((reading) => reading.date === key)
+      const average = dayReadings.length
+        ? Math.round(dayReadings.reduce((sum, reading) => sum + reading.value, 0) / dayReadings.length)
+        : 0
+      return { key, label: new Intl.DateTimeFormat('ar-SA', { weekday: 'short' }).format(date), average, count: dayReadings.length }
+    })
+  }, [weekReadings])
+
+  const showToast = (message: string) => setToast(message)
+
+  const openAdd = () => {
+    setEditingId(null)
+    setForm(createEmptyForm())
+    setView('add')
+    setMenuOpen(false)
+  }
+
+  const handleEdit = (reading: Reading) => {
+    setEditingId(reading.id)
+    setForm({ ...reading, value: String(reading.value) })
+    setView('add')
+    setMenuOpen(false)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const numericValue = Number(form.value)
+    if (!form.date || !form.time || !Number.isFinite(numericValue) || numericValue <= 0) {
+      showToast('أدخل التاريخ والوقت وقراءة صحيحة قبل الحفظ.')
+      return
+    }
+    const nextReading: Reading = { ...form, id: editingId ?? crypto.randomUUID(), value: numericValue }
+    setReadings((current) => {
+      const next = editingId ? current.map((item) => (item.id === editingId ? nextReading : item)) : [nextReading, ...current]
+      return sortReadings(next)
+    })
+    showToast(editingId ? 'تم تحديث القراءة بنجاح.' : 'تم حفظ القراءة في السجل.')
+    setEditingId(null)
+    setForm(createEmptyForm())
+    setView('overview')
+  }
+
+  const handleDelete = (id: string) => {
+    if (!window.confirm('حذف هذه القراءة من السجل؟')) return
+    setReadings((current) => current.filter((reading) => reading.id !== id))
+    showToast('تم حذف القراءة.')
+  }
+
+  const handleResetDemo = () => {
+    if (!window.confirm('استعادة البيانات التجريبية ستحل محل السجل الحالي. هل تريد المتابعة؟')) return
+    setReadings(seedReadings())
+    showToast('تمت استعادة بيانات العرض التجريبية.')
+  }
+
+  const handleCameraChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    setCameraFile(file.name)
+    showToast('تم التقاط الصورة. سيُملأ الرقم تلقائياً عند تفعيل OCR.')
+  }
+
+  const handleBluetooth = async () => {
+    const browserNavigator = navigator as Navigator & {
+      bluetooth?: { requestDevice: (options: { acceptAllDevices: boolean }) => Promise<unknown> }
+    }
+    if (!browserNavigator.bluetooth) {
+      setBluetoothState('unsupported')
+      showToast('البلوتوث عبر المتصفح غير متاح على هذا الجهاز حالياً.')
+      return
+    }
+    setBluetoothState('connecting')
+    try {
+      await browserNavigator.bluetooth.requestDevice({ acceptAllDevices: true })
+      setBluetoothState('ready')
+      showToast('تم اختيار الجهاز. بانتظار مزامنة القراءات.')
+    } catch {
+      setBluetoothState('idle')
+      showToast('لم يتم اختيار جهاز. يمكنك المحاولة في أي وقت.')
+    }
+  }
+
+  const exportCSV = () => {
+    const headers = ['التاريخ', 'الوقت', 'سكر الدم مج/دل', 'العلامة', 'نوع الطعام', 'وصف الوجبة', 'الكربوهيدرات غ', 'ملاحظات']
+    const rows = readings.map((reading) => [reading.date, reading.time, reading.value, reading.tag, reading.foodType, reading.meal, reading.carbs, reading.notes])
+    const csv = [headers, ...rows]
+      .map((row) => row.map((cell) => `"${String(cell ?? '').split('"').join('""')}"`).join(','))
+      .join('\n')
+    const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `sukkar-home-${today}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    showToast('تم تجهيز ملف CSV يمكن فتحه مباشرةً في Excel.')
+  }
+
+  const printPDF = () => {
+    window.print()
+  }
+
+  const navItems: { id: View; label: string; icon: typeof LayoutDashboard }[] = [
+    { id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard },
+    { id: 'log', label: 'سجل القراءات', icon: ClipboardList },
+    { id: 'add', label: 'إضافة قراءة', icon: Plus },
+    { id: 'insights', label: 'تحليل ومشاركة', icon: BarChart3 },
+  ]
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar no-print ${menuOpen ? 'sidebar-open' : ''}`}>
+        <div className="brand">
+          <div className="brand-mark"><Droplets size={23} strokeWidth={2.5} /></div>
+          <div>
+            <strong>سُكّر هوم</strong>
+            <span>رفيقك اليومي</span>
+          </div>
+          <button className="icon-button sidebar-close" onClick={() => setMenuOpen(false)} aria-label="إغلاق القائمة"><X size={18} /></button>
+        </div>
+        <div className="device-chip">
+          <div className="device-icon"><Activity size={17} /></div>
+          <div><span>الجهاز المتصل</span><strong>ACCU-CHEK® Instant</strong></div>
+          <span className={`status-dot ${bluetoothState === 'ready' ? 'is-ready' : ''}`} />
+        </div>
+        <nav className="main-nav" aria-label="التنقل الرئيسي">
+          <span className="nav-label">المتابعة</span>
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button key={id} className={`nav-item ${view === id ? 'active' : ''}`} onClick={() => { setView(id); setMenuOpen(false) }}>
+              <Icon size={18} />
+              <span>{label}</span>
+              {id === 'log' && <em>{readings.length}</em>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="privacy-note"><ShieldCheck size={17} /><span>بياناتك محفوظة محلياً على هذا الجهاز</span></div>
+          <button className="nav-item muted" onClick={() => showToast('الإعدادات الشخصية ستتوفر في التحديث القادم.')}><Settings2 size={18} /><span>الإعدادات</span></button>
+          <div className="profile-chip"><div className="avatar">م</div><div><strong>ملفي الصحي</strong><span>متابعة شخصية</span></div><MoreHorizontal size={17} /></div>
+        </div>
+      </aside>
+
+      {menuOpen && <button className="sidebar-overlay no-print" onClick={() => setMenuOpen(false)} aria-label="إغلاق القائمة" />}
+
+      <main className="main-content">
+        <header className="topbar no-print">
+          <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">الأحد، ٣٠ نوفمبر ٢٠٢٦</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
+          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar">م</button></div>
+        </header>
+
+        <div className="page-wrap">
+          {view === 'overview' && (
+            <>
+              <section className="welcome-row">
+                <div><p className="section-kicker">ملخص اليوم <span className="demo-pill">بيانات عرض</span></p><h2>صباحك أهدأ مع معرفة أوضح.</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
+                <div className="quick-actions no-print"><button className="button secondary" onClick={() => cameraInput.current?.click()}><ScanLine size={17} /> قراءة بالكاميرا</button><button className="button primary" onClick={openAdd}><Plus size={18} /> إضافة قراءة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={handleCameraChange} /></div>
+              </section>
+
+              <section className="connection-banner no-print">
+                <div className="connection-symbol"><Bluetooth size={20} /></div>
+                <div className="connection-copy"><strong>{bluetoothState === 'ready' ? 'الجهاز جاهز للمزامنة' : 'اربط جهازك لتقليل الإدخال اليدوي'}</strong><span>{bluetoothState === 'unsupported' ? 'المتصفح الحالي لا يدعم Web Bluetooth، استخدم الإدخال اليدوي أو الكاميرا.' : 'تجهيز مبدئي لربط ACCU-CHEK® Instant عبر البلوتوث.'}</span></div>
+                <button className="button soft" onClick={handleBluetooth}>{bluetoothState === 'connecting' ? <RefreshCw size={16} className="spin" /> : <Bluetooth size={16} />}{bluetoothState === 'ready' ? 'متصل' : 'ربط الجهاز'}</button>
+              </section>
+
+              <section className="stat-grid">
+                <div className="stat-card featured"><div className="stat-card-top"><span className="stat-icon teal"><Droplets size={17} /></span><span className="stat-label">متوسط آخر ٧ أيام</span><span className={`trend ${trendPercent !== null && trendPercent <= 0 ? 'good' : 'caution'}`}>{trendPercent === null ? 'لا مقارنة' : <>{trendPercent <= 0 ? <ArrowDownLeft size={14} /> : <ArrowUpLeft size={14} />} {Math.abs(trendPercent)}%</>}</span></div><div className="stat-value">{stats.average || '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{trendPercent === null ? 'تحتاج أسبوعاً سابقاً للمقارنة' : 'مقارنة بالأسبوع السابق'}</span><span className="tiny-spark"><i /><i /><i /><i /><i /><i /></span></div></div>
+                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon orange"><ClipboardList size={17} /></span><span className="stat-label">اختبارات هذا الأسبوع</span><span className="stat-target">من ٢١</span></div><div className="stat-value">{weekReadings.length} <small>اختبار</small></div><div className="progress-line"><span style={{ width: `${weeklyPercent}%` }} /></div><div className="stat-foot"><span>{weeklyPercent}% من الهدف الأسبوعي</span><span>{21 - weekReadings.length > 0 ? `متبقي ${21 - weekReadings.length}` : 'اكتمل الهدف'}</span></div></div>
+                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon purple"><HeartPulse size={17} /></span><span className="stat-label">تقدير HbA1c</span><span className="info-mini"><Info size={13} /></span></div><div className="stat-value">{stats.a1c} <small>%</small></div><div className="stat-foot"><span>تقديري من متوسط القراءات</span><span className="neutral-dot" /> ليس تشخيصاً</div></div>
+                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon blue"><Clock3 size={17} /></span><span className="stat-label">آخر قراءة</span><span className={`reading-dot ${latest ? getValueTone(latest.value) : ''}`} /></div><div className="stat-value">{latest?.value ?? '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{latest ? latest.time : '—'}</span><span>{latest ? formatDate(latest.date) : 'أضف أول قراءة'}</span></div></div>
+              </section>
+
+              <section className="dashboard-grid">
+                <div className="panel chart-panel"><div className="panel-header"><div><p className="section-kicker">رسم الاتجاه</p><h3>قراءات الأيام السبعة</h3></div><div className="legend"><span><i className="legend-dot dot-teal" />متوسط اليوم</span><span><i className="legend-dot dot-orange" />كل قراءة</span></div></div><div className="chart-area"><div className="chart-y"><span>180</span><span>120</span><span>60</span><span>0</span></div><div className="chart-bars">{chartData.map((item) => <div className="chart-column" key={item.key}><div className="bar-wrap">{item.count > 0 && <span className="bar-value">{item.average}</span>}<div className={`chart-bar ${item.average > 140 ? 'warning' : ''}`} style={{ height: `${item.average ? Math.max(10, Math.min(90, (item.average / 200) * 100)) : 5}%` }} /></div><span className="chart-day">{item.label}</span><small>{item.count ? `${item.count} قياس` : '—'}</small></div>)}</div></div><div className="chart-caption"><span><i className="axis-line" /> متوسط القراءة اليومي بوحدة مج/دل</span><button className="link-button" onClick={() => setView('insights')}>عرض التحليل الكامل <ChevronLeft size={14} /></button></div></div>
+
+                <div className="panel adherence-panel"><div className="panel-header"><div><p className="section-kicker">إيقاعك الأسبوعي</p><h3>الالتزام بالقياس</h3></div><button className="icon-button" onClick={() => showToast('الهدف الموصى به هنا هو ٣ قراءات يومياً لمدة ٧ أيام.')}><Info size={17} /></button></div><div className="ring-wrap"><div className="progress-ring" style={{ '--progress': `${weeklyPercent * 3.6}deg` } as CSSProperties}><div><strong>{weeklyPercent}%</strong><span>من الهدف</span></div></div><div className="ring-copy"><strong>{weekReadings.length} من ٢١</strong><span>قراءة مسجلة</span><small><Check size={13} /> {daysWithReadings} أيام بها قياسات</small></div></div><div className={`alert-note ${hasDailyLimit || missingDays > 0 ? 'attention' : 'success'}`}><span className="alert-icon">{hasDailyLimit || missingDays > 0 ? <BellRing size={16} /> : <Check size={16} />}</span><p>{hasDailyLimit ? 'يوجد يوم تجاوز ٣ اختبارات. وزّع القياسات على اليوم.' : missingDays > 0 ? `بقي ${missingDays} ${missingDays === 1 ? 'يوم' : 'أيام'} بلا قياس هذا الأسبوع.` : 'ممتاز، لديك تغطية يومية متوازنة هذا الأسبوع.'}</p></div></div>
+              </section>
+
+              <section className="bottom-grid"><div className="panel recent-panel"><div className="panel-header"><div><p className="section-kicker">نشاطك الأخير</p><h3>آخر القراءات</h3></div><button className="link-button" onClick={() => setView('log')}>عرض السجل <ChevronLeft size={14} /></button></div><div className="reading-list">{readings.slice(0, 4).map((reading) => <ReadingRow key={reading.id} reading={reading} onEdit={handleEdit} onDelete={handleDelete} compact />)}</div></div><div className="panel tip-panel"><div className="tip-illustration"><Utensils size={25} /></div><div><p className="section-kicker">تذكير اليوم</p><h3>سجّل الوجبة لا الرقم فقط</h3><p>إضافة وصف بسيط للوجبة والكربوهيدرات تساعدك على فهم سبب تغيّر القراءة.</p><button className="text-action" onClick={openAdd}>أضف ملاحظة لقراءة <ArrowUpLeft size={15} /></button></div></div></section>
+            </>
+          )}
+
+          {view === 'add' && <AddReadingView form={form} setForm={setForm} onSubmit={handleSubmit} editingId={editingId} onCancel={() => { setEditingId(null); setView('overview') }} onCamera={() => cameraInput.current?.click()} cameraFile={cameraFile} cameraInput={cameraInput} onCameraChange={handleCameraChange} />}
+
+          {view === 'log' && <LogView readings={readings} period={period} setPeriod={setPeriod} onEdit={handleEdit} onDelete={handleDelete} onAdd={openAdd} onExport={exportCSV} />}
+
+          {view === 'insights' && <InsightsView readings={periodReadings} stats={stats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
+        </div>
+        <footer className="app-footer no-print"><span>سُكّر هوم · أداة متابعة منزلية</span><span>البيانات تبقى على جهازك · <button onClick={() => showToast('هذه الأداة للمراقبة المنزلية ولا تستبدل استشارة الطبيب.')}>تنبيه صحي</button></span></footer>
+      </main>
+      {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
+    </div>
+  )
+}
+
+function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: Reading; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; compact?: boolean }) {
+  return <div className={`reading-row ${compact ? 'compact' : ''}`}><div className={`reading-value ${getValueTone(reading.value)}`}><strong>{reading.value}</strong><span>مج/دل</span></div><div className="reading-meta"><strong>{formatDate(reading.date)} <span>·</span> {reading.time}</strong><span>{reading.meal || 'بدون وصف وجبة'}</span></div><span className={tagClass(reading.tag)}>{reading.tag}</span><div className="row-actions no-print"><button onClick={() => onEdit(reading)} aria-label="تعديل"><Pencil size={15} /></button><button onClick={() => onDelete(reading.id)} aria-label="حذف"><Trash2 size={15} /></button></div></div>
+}
+
+function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
+  const update = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }))
+  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> التقط من الجهاز</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>إدخال أسرع بالكاميرا</h3><p>التقط صورة لشاشة الجهاز، وسنقرأ الرقم ونضعه في الحقل المناسب عند تفعيل خدمة التعرف.</p><button className="button soft full" onClick={onCamera}><Camera size={16} /> {cameraFile ? 'التقاط صورة أخرى' : 'فتح الكاميرا'}</button>{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تُحفظ القراءات محلياً على هذا المتصفح ولا تُرسل إلى أي خادم.</p></div></div></aside></div></section>
+}
+
+function LogView({ readings, period, setPeriod, onEdit, onDelete, onAdd, onExport }: { readings: Reading[]; period: 7 | 60 | 90; setPeriod: (period: 7 | 60 | 90) => void; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; onAdd: () => void; onExport: () => void }) {
+  const filtered = readings.filter((reading) => {
+    const limit = new Date()
+    limit.setHours(0, 0, 0, 0)
+    limit.setDate(limit.getDate() - (period - 1))
+    return new Date(`${reading.date}T23:59:59`) >= limit
+  }).sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`))
+  return <section className="log-view"><div className="view-heading"><div><p className="section-kicker">السجل الزمني</p><h2>كل قراءاتك في مكان واحد</h2><p className="muted-copy">يمكنك تعديل أي قراءة أو حذفها قبل مشاركة السجل.</p></div><div className="heading-actions no-print"><button className="button secondary" onClick={onExport}><Download size={16} /> تصدير CSV / Excel</button><button className="button primary" onClick={onAdd}><Plus size={17} /> قراءة جديدة</button></div></div><div className="filter-row no-print"><div className="segmented"><span>عرض آخر</span>{([7, 60, 90] as const).map((value) => <button key={value} className={period === value ? 'active' : ''} onClick={() => setPeriod(value)}>{value === 7 ? '٧ أيام' : `${value} يوم`}</button>)}</div><span className="result-count">{filtered.length} قراءة في الفترة</span></div><div className="panel log-card"><div className="log-table-head"><span>القراءة</span><span>التاريخ والوقت</span><span>الوجبة</span><span>العلامة</span><span className="no-print">إجراء</span></div>{filtered.length ? filtered.map((reading) => <ReadingRow key={reading.id} reading={reading} onEdit={onEdit} onDelete={onDelete} />) : <div className="empty-state"><ClipboardList size={30} /><h3>لا توجد قراءات في هذه الفترة</h3><p>ابدأ بإضافة أول قراءة لتظهر هنا.</p><button className="button primary" onClick={onAdd}><Plus size={17} /> إضافة قراءة</button></div>}</div></section>
+}
+
+function InsightsView({ readings, stats, weeklyCount, missingDays, hasDailyLimit, onExport, onPDF, onReset }: { readings: Reading[]; stats: { average: number; low: number; high: number; a1c: string }; weeklyCount: number; missingDays: number; hasDailyLimit: boolean; onExport: () => void; onPDF: () => void; onReset: () => void }) {
+  const tagCounts = tagOptions.map((tag) => ({ tag, count: readings.filter((reading) => reading.tag === tag).length }))
+  return <section className="insights-view"><div className="view-heading"><div><p className="section-kicker">تحليل ومشاركة</p><h2>صورة أعمق عن نمطك</h2><p className="muted-copy">ملخص قابل للمشاركة مع الطبيب أو أخصائي التغذية.</p></div><div className="heading-actions no-print"><button className="button secondary" onClick={onPDF}><FileText size={16} /> حفظ PDF</button><button className="button primary" onClick={onExport}><Download size={16} /> تصدير CSV / Excel</button></div></div><div className="insight-grid"><div className="panel insight-hero"><div><span className="insight-label">متوسط الفترة المحددة</span><strong>{stats.average || '—'} <small>مج/دل</small></strong><p>تقدير HbA1c: <b>{stats.a1c}%</b> <Info size={13} /></p></div><div className="hero-wave"><svg viewBox="0 0 300 100" preserveAspectRatio="none"><path d="M0 73 C35 71, 48 50, 77 62 S122 45, 150 56 S205 80, 230 52 S265 59, 300 34" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" /><path d="M0 73 C35 71, 48 50, 77 62 S122 45, 150 56 S205 80, 230 52 S265 59, 300 34 V100 H0 Z" fill="currentColor" opacity=".08" /></svg></div></div><div className="panel range-card"><div className="panel-header"><div><p className="section-kicker">نطاق القراءات</p><h3>منخفض إلى مرتفع</h3></div><Activity size={19} /></div><div className="range-values"><div><strong>{stats.low || '—'}</strong><span>أدنى قراءة</span></div><div className="range-track"><span style={{ left: `${Math.min(100, Math.max(0, ((stats.low - 40) / 180) * 100))}%` }} /><i style={{ left: `${Math.min(100, Math.max(0, ((stats.high - 40) / 180) * 100))}%` }} /></div><div className="align-left"><strong>{stats.high || '—'}</strong><span>أعلى قراءة</span></div></div><div className="range-scale"><span>٤٠</span><span>المدى المستهدف يختلف حسب خطة الطبيب</span><span>٢٢٠</span></div></div><div className="panel breakdown-card"><div className="panel-header"><div><p className="section-kicker">توزيع القياسات</p><h3>متى تقيس عادة؟</h3></div><BarChart3 size={19} /></div><div className="breakdown-list">{tagCounts.map(({ tag, count }) => <div className="breakdown-row" key={tag}><span className={tagClass(tag)}>{tag}</span><div className="mini-progress"><span style={{ width: `${readings.length ? Math.max(3, (count / readings.length) * 100) : 0}%` }} /></div><strong>{count}</strong></div>)}</div></div><div className="panel guidance-card"><div className="guidance-icon"><BellRing size={20} /></div><div><p className="section-kicker">ملاحظات المتابعة</p><h3>{hasDailyLimit ? 'خفف كثافة القياس في يوم واحد' : missingDays > 0 ? 'أكمل تغطية أيام الأسبوع' : 'إيقاع قياس متوازن'}</h3><p>{hasDailyLimit ? 'الحد المفضل في هذا النموذج هو ثلاثة اختبارات في اليوم. التزم بخطة الطبيب إذا كانت مختلفة.' : missingDays > 0 ? `لديك ${missingDays} أيام بلا قراءة خلال الأسبوع الحالي. تسجيل قراءة واحدة في اليوم يساعد على ظهور الاتجاه.` : `لديك ${weeklyCount} قراءة هذا الأسبوع. واصل تسجيل الوجبة والسياق للحصول على تحليل أدق.`}</p></div></div></div><div className="share-strip no-print"><div><ShieldCheck size={18} /><span>الملخص جاهز للمشاركة، ولا يتضمن بيانات إلا من السجل المحلي.</span></div><div><button className="text-action" onClick={onReset}>استعادة بيانات العرض <RefreshCw size={14} /></button></div></div></section>
+}
+
+export default App
