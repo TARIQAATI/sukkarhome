@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
+import { createWorker } from 'tesseract.js'
 import {
   Activity,
   ArrowDownLeft,
@@ -128,6 +129,17 @@ const tagClass = (tag: Tag) => {
   return 'tag tag-after'
 }
 
+const normalizeOcrDigits = (text: string) => text
+  .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+  .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+  .replace(/[Oo]/g, '0')
+  .replace(/[Il|]/g, '1')
+
+const extractGlucoseValue = (text: string) => {
+  const candidates = normalizeOcrDigits(text).match(/\b\d{2,3}\b/g)?.map(Number) ?? []
+  return candidates.find((value) => value >= 40 && value <= 400) ?? null
+}
+
 function App() {
   const [readings, setReadings] = useState<Reading[]>(readStored)
   const [view, setView] = useState<View>('overview')
@@ -138,6 +150,9 @@ function App() {
   const [toast, setToast] = useState('')
   const [bluetoothState, setBluetoothState] = useState<BluetoothState>('idle')
   const [cameraFile, setCameraFile] = useState('')
+  const [cameraPreview, setCameraPreview] = useState('')
+  const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle')
+  const [ocrProgress, setOcrProgress] = useState(0)
   const cameraInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -149,6 +164,12 @@ function App() {
     const timeout = window.setTimeout(() => setToast(''), 3200)
     return () => window.clearTimeout(timeout)
   }, [toast])
+
+  useEffect(() => {
+    return () => {
+      if (cameraPreview) URL.revokeObjectURL(cameraPreview)
+    }
+  }, [cameraPreview])
 
   const today = toInputDate(new Date())
   const weekReadings = useMemo(() => {
@@ -224,8 +245,17 @@ function App() {
   const openAdd = () => {
     setEditingId(null)
     setForm(createEmptyForm())
+    setCameraFile('')
+    setCameraPreview('')
+    setOcrStatus('idle')
+    setOcrProgress(0)
     setView('add')
     setMenuOpen(false)
+  }
+
+  const openAddAndCamera = () => {
+    openAdd()
+    window.setTimeout(() => cameraInput.current?.click(), 120)
   }
 
   const handleEdit = (reading: Reading) => {
@@ -266,11 +296,45 @@ function App() {
     showToast('تمت استعادة بيانات العرض التجريبية.')
   }
 
-  const handleCameraChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const handleCameraChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    if (!file.type.startsWith('image/')) {
+      showToast('اختر صورة بصيغة JPG أو PNG أو HEIC.')
+      return
+    }
     setCameraFile(file.name)
-    showToast('تم التقاط الصورة. سيُملأ الرقم تلقائياً عند تفعيل OCR.')
+    setCameraPreview(URL.createObjectURL(file))
+    setOcrStatus('reading')
+    setOcrProgress(0)
+    showToast('جارٍ قراءة الرقم من صورة الجهاز…')
+    let worker: Awaited<ReturnType<typeof createWorker>> | undefined
+    try {
+      worker = await createWorker('eng', 1, {
+        logger: (message) => {
+          if (message.status === 'recognizing text') setOcrProgress(Math.round(message.progress * 100))
+        },
+      })
+      const result = await worker.recognize(file)
+      await worker.terminate()
+      worker = undefined
+      const glucoseValue = extractGlucoseValue(result.data.text)
+      if (!glucoseValue) {
+        setOcrStatus('error')
+        showToast('لم أجد رقماً واضحاً. قرّب الصورة من شاشة الجهاز وأعد المحاولة.')
+        return
+      }
+      setForm((current) => ({ ...current, value: String(glucoseValue) }))
+      setOcrProgress(100)
+      setOcrStatus('success')
+      showToast(`تم التعرف على قراءة ${glucoseValue} مج/دل. راجعها قبل الحفظ.`)
+    } catch {
+      setOcrStatus('error')
+      showToast('تعذر تشغيل قراءة الصورة. يمكنك إدخال الرقم يدوياً أو المحاولة بصورة أوضح.')
+    } finally {
+      if (worker) await worker.terminate()
+      if (event.target) event.target.value = ''
+    }
   }
 
   const handleBluetooth = async () => {
@@ -366,7 +430,7 @@ function App() {
             <>
               <section className="welcome-row">
                 <div><p className="section-kicker">ملخص اليوم <span className="demo-pill">بيانات عرض</span></p><h2>صباحك أهدأ مع معرفة أوضح.</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
-                <div className="quick-actions no-print"><button className="button secondary" onClick={() => cameraInput.current?.click()}><ScanLine size={17} /> قراءة بالكاميرا</button><button className="button primary" onClick={openAdd}><Plus size={18} /> إضافة قراءة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={handleCameraChange} /></div>
+                <div className="quick-actions no-print"><button className="button secondary" onClick={openAddAndCamera}><ScanLine size={17} /> قراءة بالكاميرا</button><button className="button primary" onClick={openAdd}><Plus size={18} /> إضافة قراءة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={handleCameraChange} /></div>
               </section>
 
               <section className="connection-banner no-print">
@@ -392,7 +456,7 @@ function App() {
             </>
           )}
 
-          {view === 'add' && <AddReadingView form={form} setForm={setForm} onSubmit={handleSubmit} editingId={editingId} onCancel={() => { setEditingId(null); setView('overview') }} onCamera={() => cameraInput.current?.click()} cameraFile={cameraFile} cameraInput={cameraInput} onCameraChange={handleCameraChange} />}
+          {view === 'add' && <AddReadingView form={form} setForm={setForm} onSubmit={handleSubmit} editingId={editingId} onCancel={() => { setEditingId(null); setView('overview') }} onCamera={() => cameraInput.current?.click()} cameraFile={cameraFile} cameraPreview={cameraPreview} ocrStatus={ocrStatus} ocrProgress={ocrProgress} cameraInput={cameraInput} onCameraChange={handleCameraChange} />}
 
           {view === 'log' && <LogView readings={readings} period={period} setPeriod={setPeriod} onEdit={handleEdit} onDelete={handleDelete} onAdd={openAdd} onExport={exportCSV} />}
 
@@ -409,9 +473,10 @@ function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: R
   return <div className={`reading-row ${compact ? 'compact' : ''}`}><div className={`reading-value ${getValueTone(reading.value)}`}><strong>{reading.value}</strong><span>مج/دل</span></div><div className="reading-meta"><strong>{formatDate(reading.date)} <span>·</span> {reading.time}</strong><span>{reading.meal || 'بدون وصف وجبة'}</span></div><span className={tagClass(reading.tag)}>{reading.tag}</span><div className="row-actions no-print"><button onClick={() => onEdit(reading)} aria-label="تعديل"><Pencil size={15} /></button><button onClick={() => onDelete(reading.id)} aria-label="حذف"><Trash2 size={15} /></button></div></div>
 }
 
-function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
+function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraPreview, ocrStatus, ocrProgress, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraPreview: string; ocrStatus: 'idle' | 'reading' | 'success' | 'error'; ocrProgress: number; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
   const update = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }))
-  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> التقط من الجهاز</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>إدخال أسرع بالكاميرا</h3><p>التقط صورة لشاشة الجهاز، وسنقرأ الرقم ونضعه في الحقل المناسب عند تفعيل خدمة التعرف.</p><button className="button soft full" onClick={onCamera}><Camera size={16} /> {cameraFile ? 'التقاط صورة أخرى' : 'فتح الكاميرا'}</button>{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تُحفظ القراءات محلياً على هذا المتصفح ولا تُرسل إلى أي خادم.</p></div></div></aside></div></section>
+  const galleryInput = useRef<HTMLInputElement>(null)
+  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{ocrStatus === 'success' && <div className="ocr-status success"><Check size={14} /><span>تم العثور على {form.value} مج/دل — راجع الرقم قبل الحفظ</span></div>}{ocrStatus === 'error' && <div className="ocr-status error"><Info size={14} /><span>لم أتعرف على الرقم. استخدم صورة أوضح أو أدخل الرقم يدوياً.</span></div>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
 }
 
 function LogView({ readings, period, setPeriod, onEdit, onDelete, onAdd, onExport }: { readings: Reading[]; period: 7 | 60 | 90; setPeriod: (period: 7 | 60 | 90) => void; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; onAdd: () => void; onExport: () => void }) {

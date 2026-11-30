@@ -157,3 +157,16 @@ h3 { font-family: 'Readex Pro', sans-serif; font-size: 15px; letter-spacing: -.3
 @media (max-width: 430px) { .stat-grid { grid-template-columns: 1fr 1fr; }.stat-card-top { gap: 5px; }.stat-icon { width: 25px; height: 25px; }.stat-value { margin: 11px 0 6px; }.stat-card:nth-child(3), .stat-card:nth-child(4) { min-height: 124px; }.form-grid.two { grid-template-columns: 1fr; gap: 0; }.form-aside { grid-template-columns: 1fr; }.tag-options { gap: 5px; }.tag-choice { font-size: 9px; }.ring-wrap { gap: 13px; }.progress-ring { width: 100px; height: 100px; }.progress-ring::before { width: 76px; height: 76px; }.progress-ring strong { font-size: 19px; }.ring-copy strong { font-size: 17px; }.chart-caption > span { max-width: 120px; }.chart-caption { font-size: 8px; } }
 
 @media print { body { background: white; }.no-print, .sidebar, .topbar, .app-footer, .toast { display: none !important; }.main-content { width: 100%; }.page-wrap { padding: 0; max-width: none; }.panel, .stat-card { box-shadow: none; break-inside: avoid; }.insight-grid { grid-template-columns: 1fr 1fr; }.share-strip { border-color: #ccc; } }
+
+/* OCR camera capture */
+.camera-preview { height: 148px; border: 1px solid oklch(0.84 0.06 170); border-radius: 12px; background: oklch(0.92 0.025 170); overflow: hidden; margin: 0 0 11px; display: grid; place-items: center; }
+.camera-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ocr-status { display: flex; align-items: flex-start; gap: 6px; border-radius: 9px; padding: 8px 9px; margin-top: 10px; font-size: 9px; line-height: 1.6; }
+.ocr-status.reading { color: var(--teal-dark); background: oklch(0.92 0.045 170); }
+.ocr-status.success { color: oklch(0.40 0.12 145); background: oklch(0.92 0.06 145); }
+.ocr-status.error { color: oklch(0.54 0.12 45); background: oklch(0.96 0.065 65); }
+.ocr-status svg { flex: none; margin-top: 1px; }
+.view-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.camera-choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.camera-choice-row .button { padding-left: 8px; padding-right: 8px; }
+@media (max-width: 760px) { .view-heading-actions { justify-content: stretch; margin-top: 17px; }.view-heading-actions .button { flex: 1; } }
