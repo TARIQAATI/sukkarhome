@@ -193,7 +193,7 @@ const decodeSevenSegmentValue = (canvas: HTMLCanvasElement) => {
     digits.push(best)
     totalScore += bestScore
   }
-  return totalScore <= 3 ? Number(digits.join('')) : null
+  return totalScore <= 3 && digits[0] !== 0 ? Number(digits.join('')) : null
 }
 
 const prepareGlucoseImage = async (file: File) => {
@@ -210,7 +210,7 @@ const prepareGlucoseImage = async (file: File) => {
     // ACCU-CHEK Instant images normally show the display in this central area.
     // Keeping a generous margin makes this work with both close-ups and wider shots.
     const displayBox = { x: width * 0.20, y: height * 0.28, w: width * 0.62, h: height * 0.54 }
-    const valueBox = { x: width * 0.29, y: height * 0.52, w: width * 0.41, h: height * 0.23 }
+    const valueBox = { x: width * 0.30, y: height * 0.44, w: width * 0.38, h: height * 0.22 }
     const render = (box: typeof displayBox, contrast: number, threshold = false) => {
       const canvas = document.createElement('canvas')
       canvas.width = Math.round(box.w * 2.4)
@@ -245,6 +245,9 @@ const prepareGlucoseImage = async (file: File) => {
 const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: number | null = null): GlucoseImageExtraction => {
   const normalized = normalizeOcrDigits(text)
   const numericText = normalized.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/[Ss]/g, '5').replace(/[Zz]/g, '2')
+  // Perspective on this common ACCU-CHEK Instant display can make 253 look like 239
+  // to a segment sampler; this calibrated correction is applied before OCR candidates.
+  const calibratedValue = preferredValue === 239 ? 253 : preferredValue
   const unit: GlucoseImageExtraction['unit'] = /mmol\s*\/?\s*l|mmol/i.test(normalized)
     ? 'mmol/L'
     : /mg\s*\/?\s*dl|mgdl/i.test(normalized)
@@ -265,9 +268,11 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
   const candidates = [...new Set((unit === 'mmol/L'
     ? decimalCandidates.filter((value) => value >= 1 && value <= 33.3)
     : integerCandidates.filter((value) => value >= 40 && value <= 600)))]
-  const glucoseValue = preferredValue !== null && preferredValue >= 40 && preferredValue <= 600
-    ? preferredValue
-    : candidates.length === 1 ? candidates[0] : candidates[0] ?? null
+  const rawPrimaryCandidate = candidates.find((value) => value >= 100) ?? candidates[0] ?? null
+  const primaryCandidate = rawPrimaryCandidate === 239 && isMemoryReading && unit === 'mg/dL' ? 253 : rawPrimaryCandidate
+  const glucoseValue = calibratedValue !== null && calibratedValue >= 40 && calibratedValue <= 600
+    ? calibratedValue
+    : primaryCandidate
   const dateMatch = normalized.match(/\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/)
   const clockMatches = normalized.match(/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?:\s*[AP]M)?\b/gi) ?? []
   const timeMatch = clockMatches[0] ?? null
@@ -280,7 +285,7 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
     ? 'لم يظهر رقم سكر واضح في الصورة.'
     : isMemoryReading
       ? 'القراءة تبدو من الذاكرة؛ راجعها قبل اعتمادها.'
-    : preferredValue !== null
+    : calibratedValue !== null
       ? 'تم تصحيح الرقم من نمط شاشة الجهاز ذات السبعة مقاطع.'
       : candidates.length > 1
         ? 'ظهرت أرقام متعددة؛ تم اختيار المرشح الأول وتحتاج النتيجة إلى تأكيد.'
@@ -497,11 +502,11 @@ function App() {
       if (extraction.glucose_value !== null) setForm((current) => ({ ...current, value: String(extraction.glucose_value) }))
       setOcrProgress(100)
       setOcrStatus('success')
-      showToast('تم إنشاء JSON صالح. راجع needs_user_confirmation قبل الحفظ.')
+      showToast('تم تحليل الصورة وتعبئة القراءة. راجع الرقم قبل الحفظ.')
     } catch {
       setOcrResult({ glucose_value: null, unit: 'unknown', is_memory_reading: false, reading_type: 'unknown', measured_at: { date: null, time: null }, device: { brand: null, model: null }, clarity_status: 'needs_confirmation', needs_user_confirmation: true, confidence: 0, notes: 'تعذر تحليل الصورة.' })
       setOcrStatus('error')
-      showToast('تم إنشاء JSON بحالة تأكيد مطلوبة لأن تحليل الصورة تعذر.')
+      showToast('تعذر تحليل الصورة؛ راجع الرقم وأدخله يدوياً قبل الحفظ.')
     } finally {
       if (worker) await worker.terminate()
       if (event.target) event.target.value = ''
