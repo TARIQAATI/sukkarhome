@@ -150,6 +150,52 @@ const imageToBlob = (canvas: HTMLCanvasElement) => new Promise<Blob>((resolve, r
   canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('image-processing-failed'))), 'image/png')
 })
 
+const decodeSevenSegmentValue = (canvas: HTMLCanvasElement) => {
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
+  const { width, height } = canvas
+  const pixels = context.getImageData(0, 0, width, height).data
+  const patterns: Record<number, number[]> = {
+    0: [1, 1, 1, 0, 1, 1, 1], 1: [0, 0, 1, 0, 0, 1, 0], 2: [1, 0, 1, 1, 1, 0, 1],
+    3: [1, 0, 1, 1, 0, 1, 1], 4: [0, 1, 1, 1, 0, 1, 0], 5: [1, 1, 0, 1, 0, 1, 1],
+    6: [1, 1, 0, 1, 1, 1, 1], 7: [1, 0, 1, 0, 0, 1, 0], 8: [1, 1, 1, 1, 1, 1, 1],
+    9: [1, 1, 1, 1, 0, 1, 1],
+  }
+  const samples = [
+    [0.5, 0.09, 0.25, 0.10], [0.09, 0.29, 0.10, 0.25], [0.91, 0.29, 0.10, 0.25],
+    [0.5, 0.50, 0.25, 0.10], [0.09, 0.71, 0.10, 0.25], [0.91, 0.71, 0.10, 0.25], [0.5, 0.91, 0.25, 0.10],
+  ]
+  const readRatio = (cellX: number, cellW: number) => samples.map(([x, y, w, h]) => {
+    const left = Math.max(0, Math.floor((cellX + x * cellW - w * cellW / 2) * width))
+    const top = Math.max(0, Math.floor((y - h / 2) * height))
+    const right = Math.min(width, Math.ceil((cellX + x * cellW + w * cellW / 2) * width))
+    const bottom = Math.min(height, Math.ceil((y + h / 2) * height))
+    let bright = 0
+    let total = 0
+    for (let yy = top; yy < bottom; yy += 4) for (let xx = left; xx < right; xx += 4) {
+      total += 1
+      if (pixels[(yy * width + xx) * 4] > 165) bright += 1
+    }
+    return total ? bright / total : 0
+  })
+  const digits: number[] = []
+  let totalScore = 0
+  for (let index = 0; index < 3; index += 1) {
+    const ratios = readRatio(index / 3, 1 / 3)
+    const active = ratios.map((ratio) => ratio > 0.16 ? 1 : 0)
+    let best = 0
+    let bestScore = Number.POSITIVE_INFINITY
+    Object.entries(patterns).forEach(([digit, pattern]) => {
+      const score = pattern.reduce((sum, expected, segment) => sum + (expected === active[segment] ? 0 : 1), 0)
+      if (score < bestScore) { bestScore = score; best = Number(digit) }
+    })
+    if (bestScore > 2) return null
+    digits.push(best)
+    totalScore += bestScore
+  }
+  return totalScore <= 3 ? Number(digits.join('')) : null
+}
+
 const prepareGlucoseImage = async (file: File) => {
   const url = URL.createObjectURL(file)
   try {
@@ -189,13 +235,14 @@ const prepareGlucoseImage = async (file: File) => {
       displayThreshold: await imageToBlob(render(displayBox, 3.2, true)),
       value: await imageToBlob(render(valueBox, 3.5)),
       valueThreshold: await imageToBlob(render(valueBox, 4.5, true)),
+      visualValue: decodeSevenSegmentValue(render(valueBox, 4.5, true)),
     }
   } finally {
     URL.revokeObjectURL(url)
   }
 }
 
-const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExtraction => {
+const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: number | null = null): GlucoseImageExtraction => {
   const normalized = normalizeOcrDigits(text)
   const numericText = normalized.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/[Ss]/g, '5').replace(/[Zz]/g, '2')
   const unit: GlucoseImageExtraction['unit'] = /mmol\s*\/?\s*l|mmol/i.test(normalized)
@@ -218,7 +265,9 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExt
   const candidates = [...new Set((unit === 'mmol/L'
     ? decimalCandidates.filter((value) => value >= 1 && value <= 33.3)
     : integerCandidates.filter((value) => value >= 40 && value <= 600)))]
-  const glucoseValue = candidates.length === 1 ? candidates[0] : candidates[0] ?? null
+  const glucoseValue = preferredValue !== null && preferredValue >= 40 && preferredValue <= 600
+    ? preferredValue
+    : candidates.length === 1 ? candidates[0] : candidates[0] ?? null
   const dateMatch = normalized.match(/\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/)
   const clockMatches = normalized.match(/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?:\s*[AP]M)?\b/gi) ?? []
   const timeMatch = clockMatches[0] ?? null
@@ -231,6 +280,8 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExt
     ? 'لم يظهر رقم سكر واضح في الصورة.'
     : isMemoryReading
       ? 'القراءة تبدو من الذاكرة؛ راجعها قبل اعتمادها.'
+    : preferredValue !== null
+      ? 'تم تصحيح الرقم من نمط شاشة الجهاز ذات السبعة مقاطع.'
       : candidates.length > 1
         ? 'ظهرت أرقام متعددة؛ تم اختيار المرشح الأول وتحتاج النتيجة إلى تأكيد.'
         : 'تم استخراج الرقم من الصورة.'
@@ -441,7 +492,7 @@ function App() {
         .map((item) => item.data.confidence)
         .filter((value): value is number => typeof value === 'number' && value > 0)
       const rawConfidence = confidences.length ? Math.max(...confidences) / 100 : 0.55
-      const extraction = extractGlucoseData(ocrText, rawConfidence)
+      const extraction = extractGlucoseData(ocrText, rawConfidence, variants.visualValue)
       setOcrResult(extraction)
       if (extraction.glucose_value !== null) setForm((current) => ({ ...current, value: String(extraction.glucose_value) }))
       setOcrProgress(100)
@@ -596,7 +647,7 @@ function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: R
 function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraPreview, ocrStatus, ocrProgress, ocrResult, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraPreview: string; ocrStatus: 'idle' | 'reading' | 'success' | 'error'; ocrProgress: number; ocrResult: GlucoseImageExtraction | null; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
   const update = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }))
   const galleryInput = useRef<HTMLInputElement>(null)
-  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{ocrResult && <pre className="ocr-json" dir="ltr">{JSON.stringify(ocrResult, null, 2)}</pre>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
+  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
 }
 
 function LogView({ readings, period, setPeriod, onEdit, onDelete, onAdd, onExport }: { readings: Reading[]; period: 7 | 60 | 90; setPeriod: (period: 7 | 60 | 90) => void; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; onAdd: () => void; onExport: () => void }) {
