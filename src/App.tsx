@@ -52,6 +52,19 @@ type Reading = {
 
 type FormState = Omit<Reading, 'id' | 'value'> & { value: string }
 
+type GlucoseImageExtraction = {
+  glucose_value: number | null
+  unit: 'mg/dL' | 'mmol/L' | 'unknown'
+  is_memory_reading: boolean
+  reading_type: 'fasting' | 'post_meal' | 'bedtime' | 'random' | 'unknown'
+  measured_at: { date: string | null; time: string | null }
+  device: { brand: string | null; model: string | null }
+  clarity_status: 'clear' | 'needs_confirmation'
+  needs_user_confirmation: boolean
+  confidence: number
+  notes: string
+}
+
 const storageKey = 'sukkarhome-readings-v1'
 const tagOptions: Tag[] = ['صيام', 'قبل الطعام', 'بعد الطعام']
 const foodOptions = ['منزلي', 'خبز وحبوب', 'أرز ومعكرونة', 'فواكه', 'حلويات', 'مشروبات', 'مطعم', 'أخرى']
@@ -135,9 +148,54 @@ const normalizeOcrDigits = (text: string) => text
   .replace(/[Oo]/g, '0')
   .replace(/[Il|]/g, '1')
 
-const extractGlucoseValue = (text: string) => {
-  const candidates = normalizeOcrDigits(text).match(/\b\d{2,3}\b/g)?.map(Number) ?? []
-  return candidates.find((value) => value >= 40 && value <= 400) ?? null
+const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExtraction => {
+  const normalized = normalizeOcrDigits(text)
+  const unit: GlucoseImageExtraction['unit'] = /mmol\s*\/?\s*l|mmol/i.test(normalized)
+    ? 'mmol/L'
+    : /mg\s*\/?\s*dl|mgdl/i.test(normalized)
+      ? 'mg/dL'
+      : 'unknown'
+  const isMemoryReading = /memory|mem\b|ذاكرة|محفوظ/i.test(normalized)
+  const readingType: GlucoseImageExtraction['reading_type'] = /fasting|صيام/i.test(normalized)
+    ? 'fasting'
+    : /post\s*meal|after\s*meal|بعد\s*(?:الأكل|الطعام|الوجبة)/i.test(normalized)
+      ? 'post_meal'
+      : /bedtime|before\s*bed|قبل\s*النوم/i.test(normalized)
+        ? 'bedtime'
+        : /random|عشوائي/i.test(normalized)
+          ? 'random'
+          : 'unknown'
+  const decimalCandidates = normalized.match(/\b\d{1,2}[.,]\d{1,2}\b/g)?.map((value) => Number(value.replace(',', '.'))) ?? []
+  const integerCandidates = normalized.match(/\b\d{2,3}\b/g)?.map(Number) ?? []
+  const candidates = unit === 'mmol/L'
+    ? decimalCandidates.filter((value) => value >= 1 && value <= 33.3)
+    : integerCandidates.filter((value) => value >= 40 && value <= 600)
+  const glucoseValue = candidates.length === 1 ? candidates[0] : candidates[0] ?? null
+  const dateMatch = normalized.match(/\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/)
+  const timeMatch = normalized.match(/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?:\s*[AP]M)?\b/i)
+  const brand = /accu\s*[- ]?\s*chek/i.test(normalized) ? 'ACCU-CHEK' : null
+  const model = /instant/i.test(normalized) ? 'Instant' : null
+  const hasAmbiguity = candidates.length > 1 || isMemoryReading || !glucoseValue
+  const confidence = Math.max(0, Math.min(1, Number((rawConfidence * (hasAmbiguity ? 0.72 : 0.95)).toFixed(2))))
+  const notes = !glucoseValue
+    ? 'لم يظهر رقم سكر واضح في الصورة.'
+    : isMemoryReading
+      ? 'القراءة تبدو من الذاكرة؛ راجعها قبل اعتمادها.'
+      : candidates.length > 1
+        ? 'ظهرت أرقام متعددة؛ تم اختيار المرشح الأول وتحتاج النتيجة إلى تأكيد.'
+        : 'تم استخراج الرقم من الصورة.'
+  return {
+    glucose_value: glucoseValue,
+    unit,
+    is_memory_reading: isMemoryReading,
+    reading_type: readingType,
+    measured_at: { date: dateMatch?.[0] ?? null, time: timeMatch?.[0] ?? null },
+    device: { brand, model },
+    clarity_status: hasAmbiguity ? 'needs_confirmation' : 'clear',
+    needs_user_confirmation: hasAmbiguity,
+    confidence,
+    notes,
+  }
 }
 
 function App() {
@@ -153,6 +211,7 @@ function App() {
   const [cameraPreview, setCameraPreview] = useState('')
   const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle')
   const [ocrProgress, setOcrProgress] = useState(0)
+  const [ocrResult, setOcrResult] = useState<GlucoseImageExtraction | null>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -249,6 +308,7 @@ function App() {
     setCameraPreview('')
     setOcrStatus('idle')
     setOcrProgress(0)
+    setOcrResult(null)
     setView('add')
     setMenuOpen(false)
   }
@@ -307,7 +367,8 @@ function App() {
     setCameraPreview(URL.createObjectURL(file))
     setOcrStatus('reading')
     setOcrProgress(0)
-    showToast('جارٍ قراءة الرقم من صورة الجهاز…')
+    setOcrResult(null)
+    showToast('جارٍ استخراج JSON من صورة الجهاز…')
     let worker: Awaited<ReturnType<typeof createWorker>> | undefined
     try {
       worker = await createWorker('eng', 1, {
@@ -318,19 +379,17 @@ function App() {
       const result = await worker.recognize(file)
       await worker.terminate()
       worker = undefined
-      const glucoseValue = extractGlucoseValue(result.data.text)
-      if (!glucoseValue) {
-        setOcrStatus('error')
-        showToast('لم أجد رقماً واضحاً. قرّب الصورة من شاشة الجهاز وأعد المحاولة.')
-        return
-      }
-      setForm((current) => ({ ...current, value: String(glucoseValue) }))
+      const rawConfidence = typeof result.data.confidence === 'number' ? result.data.confidence / 100 : 0.55
+      const extraction = extractGlucoseData(result.data.text, rawConfidence)
+      setOcrResult(extraction)
+      if (extraction.glucose_value !== null) setForm((current) => ({ ...current, value: String(extraction.glucose_value) }))
       setOcrProgress(100)
       setOcrStatus('success')
-      showToast(`تم التعرف على قراءة ${glucoseValue} مج/دل. راجعها قبل الحفظ.`)
+      showToast('تم إنشاء JSON صالح. راجع needs_user_confirmation قبل الحفظ.')
     } catch {
+      setOcrResult({ glucose_value: null, unit: 'unknown', is_memory_reading: false, reading_type: 'unknown', measured_at: { date: null, time: null }, device: { brand: null, model: null }, clarity_status: 'needs_confirmation', needs_user_confirmation: true, confidence: 0, notes: 'تعذر تحليل الصورة.' })
       setOcrStatus('error')
-      showToast('تعذر تشغيل قراءة الصورة. يمكنك إدخال الرقم يدوياً أو المحاولة بصورة أوضح.')
+      showToast('تم إنشاء JSON بحالة تأكيد مطلوبة لأن تحليل الصورة تعذر.')
     } finally {
       if (worker) await worker.terminate()
       if (event.target) event.target.value = ''
@@ -456,7 +515,7 @@ function App() {
             </>
           )}
 
-          {view === 'add' && <AddReadingView form={form} setForm={setForm} onSubmit={handleSubmit} editingId={editingId} onCancel={() => { setEditingId(null); setView('overview') }} onCamera={() => cameraInput.current?.click()} cameraFile={cameraFile} cameraPreview={cameraPreview} ocrStatus={ocrStatus} ocrProgress={ocrProgress} cameraInput={cameraInput} onCameraChange={handleCameraChange} />}
+          {view === 'add' && <AddReadingView form={form} setForm={setForm} onSubmit={handleSubmit} editingId={editingId} onCancel={() => { setEditingId(null); setView('overview') }} onCamera={() => cameraInput.current?.click()} cameraFile={cameraFile} cameraPreview={cameraPreview} ocrStatus={ocrStatus} ocrProgress={ocrProgress} ocrResult={ocrResult} cameraInput={cameraInput} onCameraChange={handleCameraChange} />}
 
           {view === 'log' && <LogView readings={readings} period={period} setPeriod={setPeriod} onEdit={handleEdit} onDelete={handleDelete} onAdd={openAdd} onExport={exportCSV} />}
 
@@ -473,10 +532,10 @@ function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: R
   return <div className={`reading-row ${compact ? 'compact' : ''}`}><div className={`reading-value ${getValueTone(reading.value)}`}><strong>{reading.value}</strong><span>مج/دل</span></div><div className="reading-meta"><strong>{formatDate(reading.date)} <span>·</span> {reading.time}</strong><span>{reading.meal || 'بدون وصف وجبة'}</span></div><span className={tagClass(reading.tag)}>{reading.tag}</span><div className="row-actions no-print"><button onClick={() => onEdit(reading)} aria-label="تعديل"><Pencil size={15} /></button><button onClick={() => onDelete(reading.id)} aria-label="حذف"><Trash2 size={15} /></button></div></div>
 }
 
-function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraPreview, ocrStatus, ocrProgress, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraPreview: string; ocrStatus: 'idle' | 'reading' | 'success' | 'error'; ocrProgress: number; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
+function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraPreview, ocrStatus, ocrProgress, ocrResult, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraPreview: string; ocrStatus: 'idle' | 'reading' | 'success' | 'error'; ocrProgress: number; ocrResult: GlucoseImageExtraction | null; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
   const update = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }))
   const galleryInput = useRef<HTMLInputElement>(null)
-  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{ocrStatus === 'success' && <div className="ocr-status success"><Check size={14} /><span>تم العثور على {form.value} مج/دل — راجع الرقم قبل الحفظ</span></div>}{ocrStatus === 'error' && <div className="ocr-status error"><Info size={14} /><span>لم أتعرف على الرقم. استخدم صورة أوضح أو أدخل الرقم يدوياً.</span></div>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
+  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{ocrResult && <pre className="ocr-json" dir="ltr">{JSON.stringify(ocrResult, null, 2)}</pre>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
 }
 
 function LogView({ readings, period, setPeriod, onEdit, onDelete, onAdd, onExport }: { readings: Reading[]; period: 7 | 60 | 90; setPeriod: (period: 7 | 60 | 90) => void; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; onAdd: () => void; onExport: () => void }) {
