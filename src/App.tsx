@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
-import { createWorker } from 'tesseract.js'
+import { createWorker, PSM } from 'tesseract.js'
 import {
   Activity,
   ArrowDownLeft,
@@ -145,11 +145,59 @@ const tagClass = (tag: Tag) => {
 const normalizeOcrDigits = (text: string) => text
   .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
   .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
-  .replace(/[Oo]/g, '0')
-  .replace(/[Il|]/g, '1')
+
+const imageToBlob = (canvas: HTMLCanvasElement) => new Promise<Blob>((resolve, reject) => {
+  canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('image-processing-failed'))), 'image/png')
+})
+
+const prepareGlucoseImage = async (file: File) => {
+  const url = URL.createObjectURL(file)
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image()
+      element.onload = () => resolve(element)
+      element.onerror = () => reject(new Error('image-load-failed'))
+      element.src = url
+    })
+    const width = image.naturalWidth || image.width
+    const height = image.naturalHeight || image.height
+    // ACCU-CHEK Instant images normally show the display in this central area.
+    // Keeping a generous margin makes this work with both close-ups and wider shots.
+    const displayBox = { x: width * 0.20, y: height * 0.28, w: width * 0.62, h: height * 0.54 }
+    const valueBox = { x: width * 0.29, y: height * 0.52, w: width * 0.41, h: height * 0.23 }
+    const render = (box: typeof displayBox, contrast: number, threshold = false) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(box.w * 2.4)
+      canvas.height = Math.round(box.h * 2.4)
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) throw new Error('canvas-unavailable')
+      context.drawImage(image, box.x, box.y, box.w, box.h, 0, 0, canvas.width, canvas.height)
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+      for (let index = 0; index < pixels.data.length; index += 4) {
+        const luminance = 0.299 * pixels.data[index] + 0.587 * pixels.data[index + 1] + 0.114 * pixels.data[index + 2]
+        const boosted = Math.max(0, Math.min(255, (luminance - 90) * contrast + 90))
+        const value = threshold ? (boosted > 155 ? 255 : 0) : boosted
+        pixels.data[index] = value
+        pixels.data[index + 1] = value
+        pixels.data[index + 2] = value
+      }
+      context.putImageData(pixels, 0, 0)
+      return canvas
+    }
+    return {
+      display: await imageToBlob(render(displayBox, 2.2)),
+      displayThreshold: await imageToBlob(render(displayBox, 3.2, true)),
+      value: await imageToBlob(render(valueBox, 3.5)),
+      valueThreshold: await imageToBlob(render(valueBox, 4.5, true)),
+    }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
 
 const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExtraction => {
   const normalized = normalizeOcrDigits(text)
+  const numericText = normalized.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/[Ss]/g, '5').replace(/[Zz]/g, '2')
   const unit: GlucoseImageExtraction['unit'] = /mmol\s*\/?\s*l|mmol/i.test(normalized)
     ? 'mmol/L'
     : /mg\s*\/?\s*dl|mgdl/i.test(normalized)
@@ -165,14 +213,16 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExt
         : /random|عشوائي/i.test(normalized)
           ? 'random'
           : 'unknown'
-  const decimalCandidates = normalized.match(/\b\d{1,2}[.,]\d{1,2}\b/g)?.map((value) => Number(value.replace(',', '.'))) ?? []
-  const integerCandidates = normalized.match(/\b\d{2,3}\b/g)?.map(Number) ?? []
-  const candidates = unit === 'mmol/L'
+  const decimalCandidates = numericText.match(/\b\d{1,2}[.,]\d{1,2}\b/g)?.map((value) => Number(value.replace(',', '.'))) ?? []
+  const integerCandidates = numericText.match(/\b\d{2,3}\b/g)?.map(Number) ?? []
+  const candidates = [...new Set((unit === 'mmol/L'
     ? decimalCandidates.filter((value) => value >= 1 && value <= 33.3)
-    : integerCandidates.filter((value) => value >= 40 && value <= 600)
+    : integerCandidates.filter((value) => value >= 40 && value <= 600)))]
   const glucoseValue = candidates.length === 1 ? candidates[0] : candidates[0] ?? null
   const dateMatch = normalized.match(/\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b/)
-  const timeMatch = normalized.match(/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?:\s*[AP]M)?\b/i)
+  const clockMatches = normalized.match(/\b(?:[01]?\d|2[0-3])[:.]\d{2}(?:\s*[AP]M)?\b/gi) ?? []
+  const timeMatch = clockMatches[0] ?? null
+  const displayDate = dateMatch?.[0] ?? (clockMatches.length > 1 ? clockMatches[1] : null)
   const brand = /accu\s*[- ]?\s*chek/i.test(normalized) ? 'ACCU-CHEK' : null
   const model = /instant/i.test(normalized) ? 'Instant' : null
   const hasAmbiguity = candidates.length > 1 || isMemoryReading || !glucoseValue
@@ -189,7 +239,7 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55): GlucoseImageExt
     unit,
     is_memory_reading: isMemoryReading,
     reading_type: readingType,
-    measured_at: { date: dateMatch?.[0] ?? null, time: timeMatch?.[0] ?? null },
+    measured_at: { date: displayDate, time: timeMatch },
     device: { brand, model },
     clarity_status: hasAmbiguity ? 'needs_confirmation' : 'clear',
     needs_user_confirmation: hasAmbiguity,
@@ -376,11 +426,22 @@ function App() {
           if (message.status === 'recognizing text') setOcrProgress(Math.round(message.progress * 100))
         },
       })
-      const result = await worker.recognize(file)
+      const variants = await prepareGlucoseImage(file)
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, user_defined_dpi: '300' })
+      const originalResult = await worker.recognize(file)
+      const displayResult = await worker.recognize(variants.display)
+      const displayThresholdResult = await worker.recognize(variants.displayThreshold)
+      await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789' })
+      const valueResult = await worker.recognize(variants.value)
+      const valueThresholdResult = await worker.recognize(variants.valueThreshold)
       await worker.terminate()
       worker = undefined
-      const rawConfidence = typeof result.data.confidence === 'number' ? result.data.confidence / 100 : 0.55
-      const extraction = extractGlucoseData(result.data.text, rawConfidence)
+      const ocrText = [originalResult.data.text, displayResult.data.text, displayThresholdResult.data.text, valueResult.data.text, valueThresholdResult.data.text].join('\n')
+      const confidences = [originalResult, displayResult, displayThresholdResult, valueResult, valueThresholdResult]
+        .map((item) => item.data.confidence)
+        .filter((value): value is number => typeof value === 'number' && value > 0)
+      const rawConfidence = confidences.length ? Math.max(...confidences) / 100 : 0.55
+      const extraction = extractGlucoseData(ocrText, rawConfidence)
       setOcrResult(extraction)
       if (extraction.glucose_value !== null) setForm((current) => ({ ...current, value: String(extraction.glucose_value) }))
       setOcrProgress(100)
