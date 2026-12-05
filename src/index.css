@@ -170,3 +170,66 @@ h3 { font-family: 'Readex Pro', sans-serif; font-size: 15px; letter-spacing: -.3
 .camera-choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .camera-choice-row .button { padding-left: 8px; padding-right: 8px; }
 @media (max-width: 760px) { .view-heading-actions { justify-content: stretch; margin-top: 17px; }.view-heading-actions .button { flex: 1; } }
+
+
+/* ===== Polish: readability, touch, motion ===== */
+.eyebrow,.section-kicker,.stat-label,.stat-foot,.nav-label,.privacy-note,.device-chip span,.profile-chip span,.brand span,.connection-copy span,.chart-day,.chart-caption,.range-scale,.muted-copy,.demo-pill{font-size:12px}
+.page-wrap>section{animation:view-in .28s ease both}
+@keyframes view-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.button:active,.tag-choice:active,.nav-item:active{transform:scale(.97)}
+.toast-undo{border:0;background:oklch(0.97 0.02 170 / .18);color:inherit;font-weight:700;padding:5px 12px;border-radius:8px;margin-inline-start:6px}
+@media (max-width:760px){
+  .button,.nav-item,.tag-choice,.icon-button{min-height:44px}
+  input,select,textarea{font-size:16px;min-height:44px}
+  .form-actions{position:sticky;bottom:0;background:var(--paper);padding:12px 0 calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);z-index:5}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.live-tone{display:block;font-weight:700;margin-top:6px}
+.live-tone.good{color:var(--teal-dark)}.live-tone.watch{color:oklch(0.5 0.12 55)}.live-tone.high,.live-tone.low{color:var(--danger)}
+.bottom-nav{display:none}
+@media (max-width:760px){
+  .bottom-nav{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;inset:auto 0 0 0;z-index:20;background:var(--paper);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -8px 24px oklch(0.27 0.045 170 / .08)}
+  .bottom-nav.is-hidden{display:none}
+  .bottom-item{border:0;background:transparent;color:var(--muted);display:grid;justify-items:center;gap:3px;font-size:11px;font-weight:600;padding:6px 0;border-radius:12px;min-height:52px}
+  .bottom-item.active{color:var(--teal-dark);background:var(--teal-pale)}
+  .bottom-item.fab{color:white;background:var(--teal);box-shadow:0 6px 14px oklch(0.52 0.13 170 / .3)}
+  .page-wrap{padding-bottom:96px}
+  .toast{bottom:84px}
+}
+
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){
+  :root{--ink:oklch(0.93 0.01 170);--ink-soft:oklch(0.8 0.02 170);--muted:oklch(0.68 0.02 170);--line:oklch(0.33 0.02 170);--paper:oklch(0.23 0.02 170);--paper-soft:oklch(0.185 0.02 170);--teal-pale:oklch(0.31 0.05 170);--shadow:0 12px 30px #0006;color:var(--ink);background:var(--paper-soft)}
+  .button.soft,.device-icon,.connection-symbol{background:var(--paper);color:var(--teal-dark)}
+  .button.soft,.device-chip strong{color:var(--ink)}
+  .topbar{background:oklch(0.23 0.02 170 / .9)}
+}
+
+/* ===== Form fields: consistent spacing, no overflow on iOS, dark-mode safe ===== */
+:root{color-scheme:light dark}
+.form-card{padding:20px;overflow:hidden}
+.form-card label{display:block;margin-bottom:18px;font-size:13px}
+.form-card .form-grid{gap:0 14px}
+.form-card input,.form-card select,.form-card textarea{display:block;width:100%;max-width:100%;min-width:0;margin-top:8px;min-height:48px;padding:12px 14px;border-radius:12px;background:var(--paper);color:var(--ink);font-size:16px;-webkit-appearance:none;appearance:none}
+.form-card input[type=date],.form-card input[type=time]{text-align:right;direction:rtl;line-height:1.4}
+.form-card input[type=date]::-webkit-date-and-time-value,.form-card input[type=time]::-webkit-date-and-time-value{text-align:right;min-height:1.4em}
+.form-card select{background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:18px 52%,13px 52%;background-size:5px 5px;background-repeat:no-repeat;padding-left:36px}
+.form-card textarea{min-height:96px}
+.form-card input::placeholder,.form-card textarea::placeholder{color:var(--muted);opacity:.8}
+.unit-input input{padding-left:64px}
+.glucose-field{margin-bottom:22px}
+.form-card-heading p,.optional,.glucose-field small{font-size:12px}
+.form-card-heading.second{margin-top:30px}
+.tag-choice{font-size:13px;padding:10px 12px;min-height:44px}
+.tag-options{gap:8px}
+@media (max-width:760px){.form-grid.two{grid-template-columns:1fr}.form-card{padding:18px 16px}}
+@media (prefers-color-scheme:dark){
+  .glucose-field{background:oklch(0.27 0.035 170);border-color:var(--line)}
+  .number-badge,.demo-pill{background:oklch(0.34 0.06 170);color:oklch(0.9 0.07 170)}
+  .segmented{background:var(--paper-soft)}.segmented button.active{background:var(--paper);color:var(--ink)}
+  .bottom-item.active{color:oklch(0.9 0.08 170);background:oklch(0.32 0.06 170)}
+  .nav-item em{background:oklch(0.4 0.03 170 / .6)}
+}
+
+.form-card .unit-input{margin-top:8px}.form-card .unit-input input{margin-top:0}

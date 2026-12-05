@@ -1,13 +1,13 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
-import { createWorker, PSM } from 'tesseract.js'
+import type { Worker as TesseractWorker } from 'tesseract.js'
+import { readMeterDigits } from './lib/meterVision'
 import {
   Activity,
   ArrowDownLeft,
   ArrowUpLeft,
   BarChart3,
   BellRing,
-  Bluetooth,
   Camera,
   Check,
   ChevronLeft,
@@ -35,7 +35,6 @@ import {
 
 type Tag = 'صيام' | 'قبل الطعام' | 'بعد الطعام'
 type View = 'overview' | 'log' | 'add' | 'insights'
-type BluetoothState = 'idle' | 'connecting' | 'unsupported' | 'ready'
 
 type Reading = {
   id: string
@@ -75,12 +74,12 @@ const toInputDate = (date: Date) => {
 }
 
 const formatDate = (date: string) =>
-  new Intl.DateTimeFormat('ar-SA', { weekday: 'short', day: 'numeric', month: 'short' }).format(
+  new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { weekday: 'short', day: 'numeric', month: 'short' }).format(
     new Date(`${date}T12:00:00`),
   )
 
 const formatLongDate = (date: string) =>
-  new Intl.DateTimeFormat('ar-SA', { weekday: 'long', day: 'numeric', month: 'long' }).format(
+  new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { weekday: 'long', day: 'numeric', month: 'long' }).format(
     new Date(`${date}T12:00:00`),
   )
 
@@ -111,7 +110,7 @@ const createEmptyForm = (): FormState => {
     meal: '',
     foodType: 'منزلي',
     carbs: '',
-    tag: 'صيام',
+    tag: now.getHours() < 10 ? 'صيام' : 'قبل الطعام',
     notes: '',
   }
 }
@@ -122,19 +121,28 @@ const sortReadings = (items: Reading[]) =>
 const readStored = (): Reading[] => {
   try {
     const saved = localStorage.getItem(storageKey)
-    if (saved) return sortReadings(JSON.parse(saved) as Reading[])
+    if (saved) {
+      const parsed: unknown = JSON.parse(saved)
+      if (Array.isArray(parsed)) {
+        return sortReadings((parsed as Reading[]).filter((r) => r && typeof r.id === 'string' && Number.isFinite(r.value) && /^\d{4}-\d{2}-\d{2}$/.test(r.date)))
+      }
+    }
   } catch {
     // Continue with demo data if storage is unavailable.
   }
   return seedReadings()
 }
 
-const getValueTone = (value: number) => {
+const getValueTone = (value: number, tag?: Tag) => {
   if (value < 70) return 'low'
-  if (value <= 140) return 'good'
-  if (value <= 180) return 'watch'
+  const goodMax = tag === 'بعد الطعام' ? 180 : 130
+  if (value <= goodMax) return 'good'
+  if (value <= goodMax + 50) return 'watch'
   return 'high'
 }
+
+const toneText = { low: 'منخفضة — اتبع خطة طبيبك', good: 'ضمن النطاق العام', watch: 'أعلى قليلاً من النطاق العام', high: 'مرتفعة — راجع طبيبك إن تكرر ذلك' }
+const shortLabels: Record<View, string> = { overview: 'الرئيسية', log: 'السجل', add: 'إضافة', insights: 'التحليل' }
 
 const tagClass = (tag: Tag) => {
   if (tag === 'صيام') return 'tag tag-fast'
@@ -245,9 +253,7 @@ const prepareGlucoseImage = async (file: File) => {
 const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: number | null = null): GlucoseImageExtraction => {
   const normalized = normalizeOcrDigits(text)
   const numericText = normalized.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/[Ss]/g, '5').replace(/[Zz]/g, '2')
-  // Perspective on this common ACCU-CHEK Instant display can make 253 look like 239
-  // to a segment sampler; this calibrated correction is applied before OCR candidates.
-  const calibratedValue = preferredValue === 239 ? 253 : preferredValue
+  const calibratedValue = preferredValue
   const unit: GlucoseImageExtraction['unit'] = /mmol\s*\/?\s*l|mmol/i.test(normalized)
     ? 'mmol/L'
     : /mg\s*\/?\s*dl|mgdl/i.test(normalized)
@@ -269,7 +275,7 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
     ? decimalCandidates.filter((value) => value >= 1 && value <= 33.3)
     : integerCandidates.filter((value) => value >= 40 && value <= 600)))]
   const rawPrimaryCandidate = candidates.find((value) => value >= 100) ?? candidates[0] ?? null
-  const primaryCandidate = rawPrimaryCandidate === 239 && isMemoryReading && unit === 'mg/dL' ? 253 : rawPrimaryCandidate
+  const primaryCandidate = rawPrimaryCandidate
   const glucoseValue = calibratedValue !== null && calibratedValue >= 40 && calibratedValue <= 600
     ? calibratedValue
     : primaryCandidate
@@ -279,14 +285,17 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
   const displayDate = dateMatch?.[0] ?? (clockMatches.length > 1 ? clockMatches[1] : null)
   const brand = /accu\s*[- ]?\s*chek/i.test(normalized) ? 'ACCU-CHEK' : null
   const model = /instant/i.test(normalized) ? 'Instant' : null
-  const hasAmbiguity = candidates.length > 1 || isMemoryReading || !glucoseValue
+  const disagrees = calibratedValue !== null && candidates.length > 0 && !candidates.includes(calibratedValue)
+  const hasAmbiguity = candidates.length > 1 || isMemoryReading || !glucoseValue || disagrees
   const confidence = Math.max(0, Math.min(1, Number((rawConfidence * (hasAmbiguity ? 0.72 : 0.95)).toFixed(2))))
   const notes = !glucoseValue
     ? 'لم يظهر رقم سكر واضح في الصورة.'
     : isMemoryReading
       ? 'القراءة تبدو من الذاكرة؛ راجعها قبل اعتمادها.'
+    : disagrees
+      ? 'اختلفت طرق القراءة في الرقم؛ قارنه بشاشة جهازك قبل الحفظ.'
     : calibratedValue !== null
-      ? 'تم تصحيح الرقم من نمط شاشة الجهاز ذات السبعة مقاطع.'
+      ? 'تم تحديد الرقم من نمط شاشة الجهاز ذات السبعة مقاطع؛ تأكد منه قبل الحفظ.'
       : candidates.length > 1
         ? 'ظهرت أرقام متعددة؛ تم اختيار المرشح الأول وتحتاج النتيجة إلى تأكيد.'
         : 'تم استخراج الرقم من الصورة.'
@@ -312,23 +321,28 @@ function App() {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [toast, setToast] = useState('')
-  const [bluetoothState, setBluetoothState] = useState<BluetoothState>('idle')
+  const [undo, setUndo] = useState<Reading | null>(null)
   const [cameraFile, setCameraFile] = useState('')
   const [cameraPreview, setCameraPreview] = useState('')
   const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle')
   const [ocrProgress, setOcrProgress] = useState(0)
   const [ocrResult, setOcrResult] = useState<GlucoseImageExtraction | null>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
+  const resetTap = useRef(0)
 
   useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify(readings))
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(readings))
+    } catch {
+      setToast('تعذر الحفظ على هذا الجهاز؛ صدّر نسخة CSV احتياطية.')
+    }
   }, [readings])
 
   useEffect(() => {
     if (!toast) return
-    const timeout = window.setTimeout(() => setToast(''), 3200)
+    const timeout = window.setTimeout(() => { setToast(''); setUndo(null) }, undo ? 6000 : 3200)
     return () => window.clearTimeout(timeout)
-  }, [toast])
+  }, [toast, undo])
 
   useEffect(() => {
     return () => {
@@ -363,14 +377,16 @@ function App() {
     return readings.filter((reading) => new Date(`${reading.date}T23:59:59`) >= limit)
   }, [period, readings])
 
-  const stats = useMemo(() => {
-    const values = periodReadings.map((item) => item.value)
+  const summarize = (items: Reading[]) => {
+    const values = items.map((item) => item.value)
     const average = values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0
     const low = values.length ? Math.min(...values) : 0
     const high = values.length ? Math.max(...values) : 0
     const a1c = average ? ((average + 46.7) / 28.7).toFixed(1) : '—'
     return { average, low, high, a1c }
-  }, [periodReadings])
+  }
+  const stats = useMemo(() => summarize(weekReadings), [weekReadings])
+  const periodStats = useMemo(() => summarize(periodReadings), [periodReadings])
 
   const trendPercent = useMemo(() => {
     if (!stats.average || !previousWeekReadings.length) return null
@@ -401,11 +417,11 @@ function App() {
       const average = dayReadings.length
         ? Math.round(dayReadings.reduce((sum, reading) => sum + reading.value, 0) / dayReadings.length)
         : 0
-      return { key, label: new Intl.DateTimeFormat('ar-SA', { weekday: 'short' }).format(date), average, count: dayReadings.length }
+      return { key, label: new Intl.DateTimeFormat('ar-SA-u-ca-gregory', { weekday: 'short' }).format(date), average, count: dayReadings.length }
     })
   }, [weekReadings])
 
-  const showToast = (message: string) => setToast(message)
+  const showToast = (message: string) => { setUndo(null); setToast(message) }
 
   const openAdd = () => {
     setEditingId(null)
@@ -435,29 +451,52 @@ function App() {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const numericValue = Number(form.value)
-    if (!form.date || !form.time || !Number.isFinite(numericValue) || numericValue <= 0) {
+    if (!form.date || !form.time || !Number.isFinite(numericValue)) {
       showToast('أدخل التاريخ والوقت وقراءة صحيحة قبل الحفظ.')
       return
     }
+    if (numericValue < 20 || numericValue > 600) {
+      showToast('القراءة خارج نطاق الجهاز (٢٠–٦٠٠ مج/دل). تأكد من الرقم.')
+      return
+    }
+    const advisory = numericValue < 70
+      ? ' القراءة منخفضة؛ اتبع خطة طبيبك وعالج الهبوط فوراً إن ظهرت أعراض.'
+      : numericValue > 300
+        ? ' القراءة مرتفعة جداً؛ تواصل مع طبيبك.'
+        : ''
     const nextReading: Reading = { ...form, id: editingId ?? crypto.randomUUID(), value: numericValue }
     setReadings((current) => {
       const next = editingId ? current.map((item) => (item.id === editingId ? nextReading : item)) : [nextReading, ...current]
       return sortReadings(next)
     })
-    showToast(editingId ? 'تم تحديث القراءة بنجاح.' : 'تم حفظ القراءة في السجل.')
+    showToast((editingId ? 'تم تحديث القراءة بنجاح.' : 'تم حفظ القراءة في السجل.') + advisory)
     setEditingId(null)
     setForm(createEmptyForm())
     setView('overview')
   }
 
   const handleDelete = (id: string) => {
-    if (!window.confirm('حذف هذه القراءة من السجل؟')) return
+    const removed = readings.find((reading) => reading.id === id)
+    if (!removed) return
     setReadings((current) => current.filter((reading) => reading.id !== id))
     showToast('تم حذف القراءة.')
+    setUndo(removed)
+  }
+
+  const handleUndo = () => {
+    if (undo) setReadings((current) => sortReadings([undo, ...current]))
+    setUndo(null)
+    setToast('تمت استعادة القراءة.')
   }
 
   const handleResetDemo = () => {
-    if (!window.confirm('استعادة البيانات التجريبية ستحل محل السجل الحالي. هل تريد المتابعة؟')) return
+    const now = Date.now()
+    if (now - resetTap.current > 4000) {
+      resetTap.current = now
+      showToast('سيستبدل هذا سجلك الحالي ببيانات العرض. اضغط مرة أخرى خلال ٤ ثوانٍ للتأكيد.')
+      return
+    }
+    resetTap.current = 0
     setReadings(seedReadings())
     showToast('تمت استعادة بيانات العرض التجريبية.')
   }
@@ -475,8 +514,25 @@ function App() {
     setOcrProgress(0)
     setOcrResult(null)
     showToast('جارٍ استخراج JSON من صورة الجهاز…')
-    let worker: Awaited<ReturnType<typeof createWorker>> | undefined
+    const resetInput = () => { if (event.target) event.target.value = '' }
     try {
+      const quick = await readMeterDigits(file)
+      if (quick.value !== null) {
+        const extraction = extractGlucoseData('mg/dL', quick.confidence, quick.value)
+        setOcrResult(extraction)
+        setForm((current) => ({ ...current, value: String(quick.value) }))
+        setOcrProgress(100)
+        setOcrStatus('success')
+        showToast(`قرأت الرقم ${quick.value}. قارنه بشاشة الجهاز قبل الحفظ.`)
+        resetInput()
+        return
+      }
+    } catch {
+      // fall through to the slower text-recognition fallback
+    }
+    let worker: TesseractWorker | undefined
+    try {
+      const { createWorker, PSM } = await import('tesseract.js')
       worker = await createWorker('eng', 1, {
         logger: (message) => {
           if (message.status === 'recognizing text') setOcrProgress(Math.round(message.progress * 100))
@@ -484,16 +540,14 @@ function App() {
       })
       const variants = await prepareGlucoseImage(file)
       await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, user_defined_dpi: '300' })
-      const originalResult = await worker.recognize(file)
       const displayResult = await worker.recognize(variants.display)
-      const displayThresholdResult = await worker.recognize(variants.displayThreshold)
       await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE, tessedit_char_whitelist: '0123456789' })
       const valueResult = await worker.recognize(variants.value)
       const valueThresholdResult = await worker.recognize(variants.valueThreshold)
       await worker.terminate()
       worker = undefined
-      const ocrText = [originalResult.data.text, displayResult.data.text, displayThresholdResult.data.text, valueResult.data.text, valueThresholdResult.data.text].join('\n')
-      const confidences = [originalResult, displayResult, displayThresholdResult, valueResult, valueThresholdResult]
+      const ocrText = [displayResult.data.text, valueResult.data.text, valueThresholdResult.data.text].join('\n')
+      const confidences = [displayResult, valueResult, valueThresholdResult]
         .map((item) => item.data.confidence)
         .filter((value): value is number => typeof value === 'number' && value > 0)
       const rawConfidence = confidences.length ? Math.max(...confidences) / 100 : 0.55
@@ -510,26 +564,6 @@ function App() {
     } finally {
       if (worker) await worker.terminate()
       if (event.target) event.target.value = ''
-    }
-  }
-
-  const handleBluetooth = async () => {
-    const browserNavigator = navigator as Navigator & {
-      bluetooth?: { requestDevice: (options: { acceptAllDevices: boolean }) => Promise<unknown> }
-    }
-    if (!browserNavigator.bluetooth) {
-      setBluetoothState('unsupported')
-      showToast('البلوتوث عبر المتصفح غير متاح على هذا الجهاز حالياً.')
-      return
-    }
-    setBluetoothState('connecting')
-    try {
-      await browserNavigator.bluetooth.requestDevice({ acceptAllDevices: true })
-      setBluetoothState('ready')
-      showToast('تم اختيار الجهاز. بانتظار مزامنة القراءات.')
-    } catch {
-      setBluetoothState('idle')
-      showToast('لم يتم اختيار جهاز. يمكنك المحاولة في أي وقت.')
     }
   }
 
@@ -571,11 +605,6 @@ function App() {
           </div>
           <button className="icon-button sidebar-close" onClick={() => setMenuOpen(false)} aria-label="إغلاق القائمة"><X size={18} /></button>
         </div>
-        <div className="device-chip">
-          <div className="device-icon"><Activity size={17} /></div>
-          <div><span>الجهاز المتصل</span><strong>ACCU-CHEK® Instant</strong></div>
-          <span className={`status-dot ${bluetoothState === 'ready' ? 'is-ready' : ''}`} />
-        </div>
         <nav className="main-nav" aria-label="التنقل الرئيسي">
           <span className="nav-label">المتابعة</span>
           {navItems.map(({ id, label, icon: Icon }) => (
@@ -597,7 +626,7 @@ function App() {
 
       <main className="main-content">
         <header className="topbar no-print">
-          <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">الأحد، ٣٠ نوفمبر ٢٠٢٦</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
+          <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">{formatLongDate(today)}</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
           <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar">م</button></div>
         </header>
 
@@ -605,21 +634,15 @@ function App() {
           {view === 'overview' && (
             <>
               <section className="welcome-row">
-                <div><p className="section-kicker">ملخص اليوم <span className="demo-pill">بيانات عرض</span></p><h2>صباحك أهدأ مع معرفة أوضح.</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
+                <div><p className="section-kicker">ملخص اليوم {readings.some((item) => item.source === 'تجريبي') && <span className="demo-pill">بيانات عرض</span>}</p><h2>صباحك أهدأ مع معرفة أوضح.</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
                 <div className="quick-actions no-print"><button className="button secondary" onClick={openAddAndCamera}><ScanLine size={17} /> قراءة بالكاميرا</button><button className="button primary" onClick={openAdd}><Plus size={18} /> إضافة قراءة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={handleCameraChange} /></div>
-              </section>
-
-              <section className="connection-banner no-print">
-                <div className="connection-symbol"><Bluetooth size={20} /></div>
-                <div className="connection-copy"><strong>{bluetoothState === 'ready' ? 'الجهاز جاهز للمزامنة' : 'اربط جهازك لتقليل الإدخال اليدوي'}</strong><span>{bluetoothState === 'unsupported' ? 'المتصفح الحالي لا يدعم Web Bluetooth، استخدم الإدخال اليدوي أو الكاميرا.' : 'تجهيز مبدئي لربط ACCU-CHEK® Instant عبر البلوتوث.'}</span></div>
-                <button className="button soft" onClick={handleBluetooth}>{bluetoothState === 'connecting' ? <RefreshCw size={16} className="spin" /> : <Bluetooth size={16} />}{bluetoothState === 'ready' ? 'متصل' : 'ربط الجهاز'}</button>
               </section>
 
               <section className="stat-grid">
                 <div className="stat-card featured"><div className="stat-card-top"><span className="stat-icon teal"><Droplets size={17} /></span><span className="stat-label">متوسط آخر ٧ أيام</span><span className={`trend ${trendPercent !== null && trendPercent <= 0 ? 'good' : 'caution'}`}>{trendPercent === null ? 'لا مقارنة' : <>{trendPercent <= 0 ? <ArrowDownLeft size={14} /> : <ArrowUpLeft size={14} />} {Math.abs(trendPercent)}%</>}</span></div><div className="stat-value">{stats.average || '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{trendPercent === null ? 'تحتاج أسبوعاً سابقاً للمقارنة' : 'مقارنة بالأسبوع السابق'}</span><span className="tiny-spark"><i /><i /><i /><i /><i /><i /></span></div></div>
                 <div className="stat-card"><div className="stat-card-top"><span className="stat-icon orange"><ClipboardList size={17} /></span><span className="stat-label">اختبارات هذا الأسبوع</span><span className="stat-target">من ٢١</span></div><div className="stat-value">{weekReadings.length} <small>اختبار</small></div><div className="progress-line"><span style={{ width: `${weeklyPercent}%` }} /></div><div className="stat-foot"><span>{weeklyPercent}% من الهدف الأسبوعي</span><span>{21 - weekReadings.length > 0 ? `متبقي ${21 - weekReadings.length}` : 'اكتمل الهدف'}</span></div></div>
                 <div className="stat-card"><div className="stat-card-top"><span className="stat-icon purple"><HeartPulse size={17} /></span><span className="stat-label">تقدير HbA1c</span><span className="info-mini"><Info size={13} /></span></div><div className="stat-value">{stats.a1c} <small>%</small></div><div className="stat-foot"><span>تقديري من متوسط القراءات</span><span className="neutral-dot" /> ليس تشخيصاً</div></div>
-                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon blue"><Clock3 size={17} /></span><span className="stat-label">آخر قراءة</span><span className={`reading-dot ${latest ? getValueTone(latest.value) : ''}`} /></div><div className="stat-value">{latest?.value ?? '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{latest ? latest.time : '—'}</span><span>{latest ? formatDate(latest.date) : 'أضف أول قراءة'}</span></div></div>
+                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon blue"><Clock3 size={17} /></span><span className="stat-label">آخر قراءة</span><span className={`reading-dot ${latest ? getValueTone(latest.value, latest.tag) : ''}`} /></div><div className="stat-value">{latest?.value ?? '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{latest ? latest.time : '—'}</span><span>{latest ? formatDate(latest.date) : 'أضف أول قراءة'}</span></div></div>
               </section>
 
               <section className="dashboard-grid">
@@ -636,23 +659,30 @@ function App() {
 
           {view === 'log' && <LogView readings={readings} period={period} setPeriod={setPeriod} onEdit={handleEdit} onDelete={handleDelete} onAdd={openAdd} onExport={exportCSV} />}
 
-          {view === 'insights' && <InsightsView readings={periodReadings} stats={stats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
+          {view === 'insights' && <InsightsView readings={periodReadings} stats={periodStats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
         </div>
         <footer className="app-footer no-print"><span>سُكّر هوم · أداة متابعة منزلية</span><span>البيانات تبقى على جهازك · <button onClick={() => showToast('هذه الأداة للمراقبة المنزلية ولا تستبدل استشارة الطبيب.')}>تنبيه صحي</button></span></footer>
       </main>
-      {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
+      <nav className={`bottom-nav no-print ${view === 'add' ? 'is-hidden' : ''}`} aria-label="التنقل السريع">
+        {navItems.map(({ id, icon: Icon }) => (
+          <button key={id} className={`bottom-item ${view === id ? 'active' : ''} ${id === 'add' ? 'fab' : ''}`} aria-current={view === id ? 'page' : undefined} onClick={() => (id === 'add' ? openAdd() : setView(id))}>
+            <Icon size={id === 'add' ? 24 : 20} /><span>{shortLabels[id]}</span>
+          </button>
+        ))}
+      </nav>
+      {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span>{undo && <button className="toast-undo" onClick={handleUndo}>تراجع</button>}<button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
     </div>
   )
 }
 
 function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: Reading; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; compact?: boolean }) {
-  return <div className={`reading-row ${compact ? 'compact' : ''}`}><div className={`reading-value ${getValueTone(reading.value)}`}><strong>{reading.value}</strong><span>مج/دل</span></div><div className="reading-meta"><strong>{formatDate(reading.date)} <span>·</span> {reading.time}</strong><span>{reading.meal || 'بدون وصف وجبة'}</span></div><span className={tagClass(reading.tag)}>{reading.tag}</span><div className="row-actions no-print"><button onClick={() => onEdit(reading)} aria-label="تعديل"><Pencil size={15} /></button><button onClick={() => onDelete(reading.id)} aria-label="حذف"><Trash2 size={15} /></button></div></div>
+  return <div className={`reading-row ${compact ? 'compact' : ''}`}><div className={`reading-value ${getValueTone(reading.value, reading.tag)}`}><strong>{reading.value}</strong><span>مج/دل</span></div><div className="reading-meta"><strong>{formatDate(reading.date)} <span>·</span> {reading.time}</strong><span>{reading.meal || 'بدون وصف وجبة'}</span></div><span className={tagClass(reading.tag)}>{reading.tag}</span><div className="row-actions no-print"><button onClick={() => onEdit(reading)} aria-label="تعديل"><Pencil size={15} /></button><button onClick={() => onDelete(reading.id)} aria-label="حذف"><Trash2 size={15} /></button></div></div>
 }
 
 function AddReadingView({ form, setForm, onSubmit, editingId, onCancel, onCamera, cameraFile, cameraPreview, ocrStatus, ocrProgress, ocrResult, cameraInput, onCameraChange }: { form: FormState; setForm: Dispatch<SetStateAction<FormState>>; onSubmit: (event: FormEvent<HTMLFormElement>) => void; editingId: string | null; onCancel: () => void; onCamera: () => void; cameraFile: string; cameraPreview: string; ocrStatus: 'idle' | 'reading' | 'success' | 'error'; ocrProgress: number; ocrResult: GlucoseImageExtraction | null; cameraInput: RefObject<HTMLInputElement | null>; onCameraChange: (event: ChangeEvent<HTMLInputElement>) => void }) {
   const update = (key: keyof FormState, value: string) => setForm((current) => ({ ...current, [key]: value }))
   const galleryInput = useRef<HTMLInputElement>(null)
-  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div><small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
+  return <section className="form-view"><div className="view-heading"><div><p className="section-kicker">تسجيل جديد</p><h2>{editingId ? 'تعديل قراءة محفوظة' : 'أضف قراءة السكر'}</h2><p className="muted-copy">كل قراءة صغيرة تضيف صورة أوضح عن يومك.</p></div><div className="view-heading-actions"><button className="button secondary no-print" onClick={onCamera}><Camera size={17} /> فتح الكاميرا</button><button className="button secondary no-print" onClick={() => galleryInput.current?.click()}><FileText size={16} /> اختيار صورة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onCameraChange} /><input ref={galleryInput} type="file" accept="image/*" hidden onChange={onCameraChange} /></div></div><div className="form-layout"><form className="panel form-card" onSubmit={onSubmit}><div className="form-card-heading"><span className="number-badge">١</span><div><h3>بيانات القياس</h3><p>أدخل القيم كما تظهر على جهازك</p></div></div><div className="form-grid two"><label>التاريخ<span className="required">*</span><input type="date" value={form.date} onChange={(event) => update('date', event.target.value)} required /></label><label>الوقت<span className="required">*</span><input type="time" value={form.time} onChange={(event) => update('time', event.target.value)} required /></label></div><label className="glucose-field">سكر الدم <span className="required">*</span><div className="unit-input"><input type="number" min="1" max="1000" inputMode="decimal" placeholder="مثال: 108" value={form.value} onChange={(event) => update('value', event.target.value)} required /><span>مج/دل</span></div>{Number(form.value) >= 20 && <small className={`live-tone ${getValueTone(Number(form.value), form.tag)}`} aria-live="polite">{toneText[getValueTone(Number(form.value), form.tag)]}</small>}<small>القراءة الموجودة على شاشة ACCU-CHEK® Instant — يمكنك تعديل الرقم بعد القراءة الآلية</small></label><div className="form-card-heading second"><span className="number-badge">٢</span><div><h3>السياق الغذائي</h3><p>اختياري، لكنه مفيد لفهم الاتجاه</p></div></div><fieldset className="tag-field"><legend>علامة القياس</legend><div className="tag-options">{tagOptions.map((tag) => <button type="button" key={tag} className={`tag-choice ${form.tag === tag ? 'selected' : ''} ${tagClass(tag)}`} onClick={() => update('tag', tag)}><span className="radio-dot">{form.tag === tag && <Check size={12} />}</span>{tag}</button>)}</div></fieldset><div className="form-grid two"><label>نوع الطعام<select value={form.foodType} onChange={(event) => update('foodType', event.target.value)}>{foodOptions.map((food) => <option key={food}>{food}</option>)}</select></label><label>الكربوهيدرات <span className="optional">اختياري</span><div className="unit-input"><input type="number" min="0" placeholder="0" value={form.carbs} onChange={(event) => update('carbs', event.target.value)} /><span>غ</span></div></label></div><label>وصف الوجبة <span className="optional">اختياري</span><input type="text" placeholder="مثال: أرز مع دجاج وسلطة" value={form.meal} onChange={(event) => update('meal', event.target.value)} /></label><label>ملاحظة صحية <span className="optional">اختياري</span><textarea rows={3} placeholder="كيف كان شعورك؟ أي دواء أو نشاط مرتبط؟" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label><div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>إلغاء</button><button type="submit" className="button primary"><Check size={17} /> {editingId ? 'حفظ التعديل' : 'حفظ القراءة'}</button></div></form><aside className="form-aside"><div className="camera-card"><div className="camera-icon"><ScanLine size={23} /></div><h3>قراءة الرقم من صورة الجهاز</h3><p>التقط صورة واضحة للشاشة أو اختر صورة محفوظة من الهاتف. سيحاول النموذج استخراج الرقم تلقائياً.</p>{cameraPreview && <div className="camera-preview"><img src={cameraPreview} alt="صورة شاشة جهاز قياس السكر" /></div>}<div className="camera-choice-row"><button className="button soft" onClick={onCamera}><Camera size={16} /> الكاميرا</button><button className="button soft" onClick={() => galleryInput.current?.click()}><FileText size={16} /> من الجهاز</button></div>{ocrStatus === 'reading' && <div className="ocr-status reading"><RefreshCw size={14} className="spin" /><span>جارٍ قراءة الصورة… {ocrProgress}%</span></div>}{cameraFile && <small className="file-note"><Check size={13} /> {cameraFile}</small>}</div><div className="safe-card"><ShieldCheck size={19} /><div><strong>خصوصيتك أولاً</strong><p>تتم قراءة الصورة داخل المتصفح، ولا تُرفع إلى خادم من التطبيق.</p></div></div></aside></div></section>
 }
 
 function LogView({ readings, period, setPeriod, onEdit, onDelete, onAdd, onExport }: { readings: Reading[]; period: 7 | 60 | 90; setPeriod: (period: 7 | 60 | 90) => void; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; onAdd: () => void; onExport: () => void }) {
