@@ -365,8 +365,10 @@ function App() {
           return sortReadings(merged.length ? merged : seedReadings())
         })
         setCloudReady(true)
-      } catch {
-        showToast('تعذر تحميل السجلات السحابية؛ ما زالت النسخة المحلية متاحة.')
+      } catch (error) {
+        console.error('Supabase cloud load failed', error)
+        const message = error instanceof Error ? error.message : 'تحقق من جدول glucose_readings وRLS.'
+        showToast(`تعذر تحميل السجلات السحابية: ${message}`)
       } finally {
         syncingRef.current = false
       }

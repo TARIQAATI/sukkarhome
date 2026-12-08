@@ -21,6 +21,10 @@ create index if not exists glucose_readings_user_date_idx
 
 alter table public.glucose_readings enable row level security;
 
+-- صلاحيات PostgREST الأساسية؛ RLS يحدد الصفوف المسموح بها بعد ذلك.
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.glucose_readings to authenticated;
+
 -- إعادة إنشاء السياسات بأمان إذا تم تشغيل الملف أكثر من مرة
  drop policy if exists "Users can read their own glucose readings" on public.glucose_readings;
  drop policy if exists "Users can insert their own glucose readings" on public.glucose_readings;
