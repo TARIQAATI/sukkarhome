@@ -95,6 +95,7 @@ h3 { font-family: 'Readex Pro', sans-serif; font-size: 15px; letter-spacing: -.3
 .text-input:focus { border-color: var(--teal); box-shadow: 0 0 0 3px rgb(14 118 110 / .1); }
 .auth-submit { width: 100%; margin-top: 4px; }
 .auth-switch { margin: 17px auto 0; display: flex; }
+.auth-error { margin: 0 0 14px; padding: 10px 12px; border: 1px solid oklch(0.78 0.12 25); border-radius: 10px; background: oklch(0.97 0.035 25); color: oklch(0.48 0.16 25); font-size: 12px; line-height: 1.7; }
 .button.secondary { color: var(--ink-soft); background: var(--paper); border-color: var(--line); }
 .button.secondary:hover { border-color: oklch(0.72 0.05 170); color: var(--ink); }
 .button.soft { background: white; color: var(--teal-dark); border-color: oklch(0.83 0.06 170); }

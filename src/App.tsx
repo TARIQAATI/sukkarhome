@@ -321,6 +321,7 @@ function App() {
   const [profile, setProfile] = useState({ firstName: '', lastName: '', birthDate: '' })
   const [authOpen, setAuthOpen] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState('')
   const [cloudReady, setCloudReady] = useState(false)
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
   const [profileOpen, setProfileOpen] = useState(false)
@@ -489,6 +490,7 @@ function App() {
       showToast('أضف إعدادات Supabase أولاً قبل تسجيل الدخول.')
       return
     }
+    setAuthError('')
     setAuthBusy(true)
     try {
       const result = authMode === 'signin' ? await signIn(email, password) : await signUp(email, password, details ?? { firstName: '', lastName: '', birthDate: '' })
@@ -497,22 +499,32 @@ function App() {
         throw new Error('هذا البريد مسجل مسبقاً. استخدم تسجيل الدخول أو استعد كلمة المرور.')
       }
       setAuthOpen(false)
+      setAuthError('')
       showToast(authMode === 'signin' ? 'تم تسجيل الدخول والمزامنة.' : 'تم إنشاء الحساب. تحقق من بريدك إذا طلب Supabase ذلك.')
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'تعذر إكمال العملية.')
+      const message = error instanceof Error ? error.message : 'تعذر إكمال العملية.'
+      setAuthError(message)
+      showToast(message)
     } finally {
       setAuthBusy(false)
     }
   }
 
   const handlePasswordReset = async (email: string) => {
+    if (!email.trim()) {
+      setAuthError('اكتب بريدك الإلكتروني أولاً ثم اضغط استعادة كلمة المرور.')
+      return
+    }
+    setAuthError('')
     try {
       const { error } = await requestPasswordReset(email)
       if (error) throw error
       setAuthOpen(false)
       showToast('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.')
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'تعذر إرسال رابط الاستعادة.')
+      const message = error instanceof Error ? error.message : 'تعذر إرسال رابط الاستعادة.'
+      setAuthError(message)
+      showToast(message)
     }
   }
 
@@ -523,7 +535,9 @@ function App() {
       setRecoveryMode(false)
       showToast('تم تحديث كلمة المرور بنجاح.')
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'تعذر تحديث كلمة المرور.')
+      const message = error instanceof Error ? error.message : 'تعذر تحديث كلمة المرور.'
+      setAuthError(message)
+      showToast(message)
     }
   }
 
@@ -721,8 +735,8 @@ function App() {
   const initials = displayName.slice(0, 1)
 
   if (isSupabaseConfigured && !sessionChecked) return <div className="auth-screen"><div className="auth-loading">جارٍ التحقق من الحساب…</div></div>
-  if (isSupabaseConfigured && recoveryMode) return <AuthPanel recovery fullPage busy={authBusy} onPasswordUpdate={handlePasswordUpdate} onClose={() => setRecoveryMode(false)} />
-  if (isSupabaseConfigured && !userEmail) return <AuthPanel fullPage mode={authMode} busy={authBusy} onModeChange={setAuthMode} onSubmit={handleAuth} onForgot={handlePasswordReset} onClose={() => undefined} />
+  if (isSupabaseConfigured && recoveryMode) return <AuthPanel recovery fullPage busy={authBusy} errorMessage={authError} onPasswordUpdate={handlePasswordUpdate} onClose={() => setRecoveryMode(false)} />
+  if (isSupabaseConfigured && !userEmail) return <AuthPanel fullPage mode={authMode} busy={authBusy} errorMessage={authError} onModeChange={(mode) => { setAuthError(''); setAuthMode(mode) }} onSubmit={handleAuth} onForgot={handlePasswordReset} onClose={() => undefined} />
 
   return (
     <div className="app-shell">
@@ -813,15 +827,16 @@ function ProfilePanel({ profile, email, onSave, onSignOut, onClose }: { profile:
   return <div className="modal-backdrop no-print" role="dialog" aria-modal="true" aria-label="إعدادات الملف الشخصي"><div className="panel auth-panel"><div className="panel-header"><div><p className="section-kicker">ملفي الصحي</p><h3>إعدادات الملف الشخصي</h3></div><button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button></div><p className="muted-copy">{email}</p><form onSubmit={async (event) => { event.preventDefault(); setBusy(true); try { await onSave(draft) } finally { setBusy(false) } }}><label className="field-label">الاسم الأول<input className="text-input" value={draft.firstName} onChange={(event) => setDraft({ ...draft, firstName: event.target.value })} required /></label><label className="field-label">الاسم الثاني<input className="text-input" value={draft.lastName} onChange={(event) => setDraft({ ...draft, lastName: event.target.value })} required /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={draft.birthDate} onChange={(event) => setDraft({ ...draft, birthDate: event.target.value })} required /></label><button className="button primary auth-submit" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التغييرات'}</button></form><button className="button secondary auth-submit" onClick={() => void onSignOut()}>تسجيل الخروج</button></div></div>
 }
 
-function AuthPanel({ mode = 'signin', busy, onModeChange, onSubmit, onForgot, recovery = false, fullPage = false, onPasswordUpdate, onClose }: { mode?: 'signin' | 'signup'; busy: boolean; onModeChange?: (mode: 'signin' | 'signup') => void; onSubmit?: (email: string, password: string, details?: { firstName: string; lastName: string; birthDate: string }) => Promise<void>; onForgot?: (email: string) => Promise<void>; recovery?: boolean; fullPage?: boolean; onPasswordUpdate?: (password: string) => Promise<void>; onClose: () => void }) {
+function AuthPanel({ mode = 'signin', busy, errorMessage = '', onModeChange, onSubmit, onForgot, recovery = false, fullPage = false, onPasswordUpdate, onClose }: { mode?: 'signin' | 'signup'; busy: boolean; errorMessage?: string; onModeChange?: (mode: 'signin' | 'signup') => void; onSubmit?: (email: string, password: string, details?: { firstName: string; lastName: string; birthDate: string }) => Promise<void>; onForgot?: (email: string) => Promise<void>; recovery?: boolean; fullPage?: boolean; onPasswordUpdate?: (password: string) => Promise<void>; onClose: () => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [formError, setFormError] = useState('')
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [birthDate, setBirthDate] = useState('')
-  const content = recovery ? <><p className="section-kicker">استعادة الحساب</p><h3>تعيين كلمة مرور جديدة</h3><form onSubmit={(event) => { event.preventDefault(); if (password !== confirmPassword) return; void onPasswordUpdate?.(password) }}><label className="field-label">كلمة المرور الجديدة<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required /></label><label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label><button className="button primary auth-submit" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ كلمة المرور'}</button></form></> : <><div className="panel-header"><div><p className="section-kicker">مزامنة آمنة</p><h3>{mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</h3></div>{!fullPage && <button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button>}</div><p className="muted-copy">احفظ سجلاتك في حسابك للوصول إليها من الهاتف والكمبيوتر.</p><form onSubmit={(event) => { event.preventDefault(); void onSubmit?.(email, password, { firstName, lastName, birthDate }) }}>{mode === 'signup' && <><label className="field-label">الاسم الأول<input className="text-input" value={firstName} onChange={(event) => setFirstName(event.target.value)} required /></label><label className="field-label">الاسم الثاني<input className="text-input" value={lastName} onChange={(event) => setLastName(event.target.value)} required /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} required /></label></>}<label className="field-label">البريد الإلكتروني<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" /></label><label className="field-label">كلمة المرور<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label>{mode === 'signup' && <label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label>}<button className="button primary auth-submit" type="submit" disabled={busy}>{busy ? 'جارٍ التنفيذ…' : mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}</button></form>{mode === 'signin' && onForgot && <button className="link-button auth-switch" onClick={() => void onForgot(email)}>هل نسيت كلمة المرور؟</button>}<button className="link-button auth-switch" onClick={() => onModeChange?.(mode === 'signin' ? 'signup' : 'signin')}>{mode === 'signin' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button></> 
-  return <div className={`${fullPage ? 'auth-screen' : 'modal-backdrop no-print'}`} role="dialog" aria-modal="true" aria-label="حساب سُكّر هوم"><div className="panel auth-panel">{content}</div></div>
+  const content = recovery ? <><p className="section-kicker">استعادة الحساب</p><h3>تعيين كلمة مرور جديدة</h3><form onSubmit={(event) => { event.preventDefault(); if (password !== confirmPassword) { setFormError('كلمتا المرور غير متطابقتين.'); return }; void onPasswordUpdate?.(password) }}><label className="field-label">كلمة المرور الجديدة<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required /></label><label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label><button className="button primary auth-submit" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ كلمة المرور'}</button></form></> : <><div className="panel-header"><div><p className="section-kicker">مزامنة آمنة</p><h3>{mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</h3></div>{!fullPage && <button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button>}</div><p className="muted-copy">احفظ سجلاتك في حسابك للوصول إليها من الهاتف والكمبيوتر.</p><form onSubmit={(event) => { event.preventDefault(); if (mode === 'signup' && password !== confirmPassword) { setFormError('كلمتا المرور غير متطابقتين.'); return }; setFormError(''); void onSubmit?.(email, password, { firstName, lastName, birthDate }) }}>{mode === 'signup' && <><label className="field-label">الاسم الأول<input className="text-input" value={firstName} onChange={(event) => setFirstName(event.target.value)} required /></label><label className="field-label">الاسم الثاني<input className="text-input" value={lastName} onChange={(event) => setLastName(event.target.value)} required /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} required /></label></>}<label className="field-label">البريد الإلكتروني<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" /></label><label className="field-label">كلمة المرور<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label>{mode === 'signup' && <label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label>}<button className="button primary auth-submit" type="submit" disabled={busy}>{busy ? 'جارٍ التنفيذ…' : mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}</button></form>{formError && <div className="auth-error" role="alert">{formError}</div>}{mode === 'signin' && onForgot && <button className="link-button auth-switch" onClick={() => void onForgot(email)}>هل نسيت كلمة المرور؟</button>}<button className="link-button auth-switch" onClick={() => onModeChange?.(mode === 'signin' ? 'signup' : 'signin')}>{mode === 'signin' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button></> 
+  return <div className={`${fullPage ? 'auth-screen' : 'modal-backdrop no-print'}`} role="dialog" aria-modal="true" aria-label="حساب سُكّر هوم"><div className="panel auth-panel">{errorMessage && <div className="auth-error" role="alert">{errorMessage}</div>}{content}</div></div>
 }
 
 function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: Reading; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; compact?: boolean }) {
