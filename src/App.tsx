@@ -2,6 +2,8 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
 import type { Worker as TesseractWorker } from 'tesseract.js'
 import { readMeterDigits } from './lib/meterVision'
+import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { deleteMyReading, listMyReadings, signIn, signOut, signUp, upsertMyReadings } from './lib/supabaseReadings'
 import {
   Activity,
   ArrowDownLeft,
@@ -315,6 +317,11 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
 
 function App() {
   const [readings, setReadings] = useState<Reading[]>(readStored)
+  const [userEmail, setUserEmail] = useState<string | null>(null)
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [cloudReady, setCloudReady] = useState(false)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
   const [view, setView] = useState<View>('overview')
   const [period, setPeriod] = useState<7 | 60 | 90>(7)
   const [form, setForm] = useState<FormState>(createEmptyForm)
@@ -329,6 +336,7 @@ function App() {
   const [ocrResult, setOcrResult] = useState<GlucoseImageExtraction | null>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
   const resetTap = useRef(0)
+  const syncingRef = useRef(false)
 
   useEffect(() => {
     try {
@@ -337,6 +345,46 @@ function App() {
       setToast('تعذر الحفظ على هذا الجهاز؛ صدّر نسخة CSV احتياطية.')
     }
   }, [readings])
+
+  useEffect(() => {
+    const client = supabase
+    if (!client) return
+    let active = true
+    const loadCloud = async () => {
+      const { data } = await client.auth.getSession()
+      if (!active) return
+      setUserEmail(data.session?.user.email ?? null)
+      if (!data.session) return
+      try {
+        syncingRef.current = true
+        const cloudReadings = await listMyReadings()
+        setReadings((local) => {
+          const localReal = local.filter((reading) => reading.source !== 'تجريبي')
+          const merged = cloudReadings.length ? cloudReadings : localReal
+          if (!cloudReadings.length && localReal.length) void upsertMyReadings(localReal)
+          return sortReadings(merged.length ? merged : seedReadings())
+        })
+        setCloudReady(true)
+      } catch {
+        showToast('تعذر تحميل السجلات السحابية؛ ما زالت النسخة المحلية متاحة.')
+      } finally {
+        syncingRef.current = false
+      }
+    }
+    void loadCloud()
+    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+      setUserEmail(session?.user.email ?? null)
+      if (session) void loadCloud()
+      else setCloudReady(false)
+    })
+    return () => { active = false; listener.subscription.unsubscribe() }
+  }, [])
+
+  useEffect(() => {
+    if (!userEmail || !cloudReady || syncingRef.current) return
+    const realReadings = readings.filter((reading) => reading.source !== 'تجريبي')
+    void upsertMyReadings(realReadings).catch(() => showToast('تعذر مزامنة التعديل؛ سيبقى محفوظاً محلياً.'))
+  }, [readings, userEmail, cloudReady])
 
   useEffect(() => {
     if (!toast) return
@@ -423,6 +471,34 @@ function App() {
 
   const showToast = (message: string) => { setUndo(null); setToast(message) }
 
+  const handleAuth = async (email: string, password: string) => {
+    if (!isSupabaseConfigured) {
+      showToast('أضف إعدادات Supabase أولاً قبل تسجيل الدخول.')
+      return
+    }
+    setAuthBusy(true)
+    try {
+      const result = authMode === 'signin' ? await signIn(email, password) : await signUp(email, password)
+      if (result.error) throw result.error
+      setAuthOpen(false)
+      showToast(authMode === 'signin' ? 'تم تسجيل الدخول والمزامنة.' : 'تم إنشاء الحساب. تحقق من بريدك إذا طلب Supabase ذلك.')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'تعذر إكمال العملية.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+      setCloudReady(false)
+      showToast('تم تسجيل الخروج. السجلات المحلية ما زالت محفوظة على هذا الجهاز.')
+    } catch {
+      showToast('تعذر تسجيل الخروج.')
+    }
+  }
+
   const openAdd = () => {
     setEditingId(null)
     setForm(createEmptyForm())
@@ -479,6 +555,7 @@ function App() {
     const removed = readings.find((reading) => reading.id === id)
     if (!removed) return
     setReadings((current) => current.filter((reading) => reading.id !== id))
+    if (userEmail && removed.source !== 'تجريبي') void deleteMyReading(id).catch(() => showToast('حُذفت محلياً، وتعذر حذف النسخة السحابية.'))
     showToast('تم حذف القراءة.')
     setUndo(removed)
   }
@@ -616,9 +693,9 @@ function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="privacy-note"><ShieldCheck size={17} /><span>بياناتك محفوظة محلياً على هذا الجهاز</span></div>
+          <div className="privacy-note"><ShieldCheck size={17} /><span>{userEmail ? 'مزامنة سحابية محمية' : 'بياناتك محفوظة محلياً على هذا الجهاز'}</span></div>
           <button className="nav-item muted" onClick={() => showToast('الإعدادات الشخصية ستتوفر في التحديث القادم.')}><Settings2 size={18} /><span>الإعدادات</span></button>
-          <div className="profile-chip"><div className="avatar">م</div><div><strong>ملفي الصحي</strong><span>متابعة شخصية</span></div><MoreHorizontal size={17} /></div>
+          <button className="profile-chip" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)}><div className="avatar">م</div><div><strong>{userEmail ? userEmail : 'تسجيل الدخول'}</strong><span>{userEmail ? 'اضغط لتسجيل الخروج' : 'لمزامنة السجلات بين الأجهزة'}</span></div><MoreHorizontal size={17} /></button>
         </div>
       </aside>
 
@@ -627,7 +704,7 @@ function App() {
       <main className="main-content">
         <header className="topbar no-print">
           <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">{formatLongDate(today)}</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
-          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar">م</button></div>
+          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)} aria-label={userEmail ? 'تسجيل الخروج' : 'تسجيل الدخول'}>م</button></div>
         </header>
 
         <div className="page-wrap">
@@ -670,9 +747,16 @@ function App() {
           </button>
         ))}
       </nav>
+      {authOpen && <AuthPanel mode={authMode} busy={authBusy} onModeChange={setAuthMode} onSubmit={handleAuth} onClose={() => setAuthOpen(false)} />}
       {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span>{undo && <button className="toast-undo" onClick={handleUndo}>تراجع</button>}<button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
     </div>
   )
+}
+
+function AuthPanel({ mode, busy, onModeChange, onSubmit, onClose }: { mode: 'signin' | 'signup'; busy: boolean; onModeChange: (mode: 'signin' | 'signup') => void; onSubmit: (email: string, password: string) => Promise<void>; onClose: () => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  return <div className="modal-backdrop no-print" role="dialog" aria-modal="true" aria-label="تسجيل الدخول"><div className="panel auth-panel"><div className="panel-header"><div><p className="section-kicker">مزامنة آمنة</p><h3>{mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</h3></div><button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button></div><p className="muted-copy">احفظ سجلاتك في حسابك للوصول إليها من الهاتف والكمبيوتر.</p><form onSubmit={(event) => { event.preventDefault(); void onSubmit(email, password) }}><label className="field-label">البريد الإلكتروني<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" /></label><label className="field-label">كلمة المرور<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label><button className="button primary auth-submit" type="submit" disabled={busy}>{busy ? 'جارٍ التنفيذ…' : mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}</button></form><button className="link-button auth-switch" onClick={() => onModeChange(mode === 'signin' ? 'signup' : 'signin')}>{mode === 'signin' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button></div></div>
 }
 
 function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: Reading; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; compact?: boolean }) {
