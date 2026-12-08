@@ -482,6 +482,9 @@ function App() {
     try {
       const result = authMode === 'signin' ? await signIn(email, password) : await signUp(email, password)
       if (result.error) throw result.error
+      if (authMode === 'signup' && result.data.user && result.data.user.identities?.length === 0) {
+        throw new Error('هذا البريد مسجل مسبقاً. استخدم تسجيل الدخول أو استعد كلمة المرور.')
+      }
       setAuthOpen(false)
       showToast(authMode === 'signin' ? 'تم تسجيل الدخول والمزامنة.' : 'تم إنشاء الحساب. تحقق من بريدك إذا طلب Supabase ذلك.')
     } catch (error) {
