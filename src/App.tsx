@@ -3,7 +3,7 @@ import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } 
 import type { Worker as TesseractWorker } from 'tesseract.js'
 import { readMeterDigits } from './lib/meterVision'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { deleteMyReading, listMyReadings, signIn, signOut, signUp, upsertMyReadings } from './lib/supabaseReadings'
+import { deleteMyReading, listMyReadings, requestPasswordReset, signIn, signOut, signUp, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
 import {
   Activity,
   ArrowDownLeft,
@@ -318,10 +318,14 @@ const extractGlucoseData = (text: string, rawConfidence = 0.55, preferredValue: 
 function App() {
   const [readings, setReadings] = useState<Reading[]>(readStored)
   const [userEmail, setUserEmail] = useState<string | null>(null)
+  const [profile, setProfile] = useState({ firstName: '', lastName: '', birthDate: '' })
   const [authOpen, setAuthOpen] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
   const [cloudReady, setCloudReady] = useState(false)
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [recoveryMode, setRecoveryMode] = useState(false)
+  const [sessionChecked, setSessionChecked] = useState(!isSupabaseConfigured)
   const [view, setView] = useState<View>('overview')
   const [period, setPeriod] = useState<7 | 60 | 90>(7)
   const [form, setForm] = useState<FormState>(createEmptyForm)
@@ -354,6 +358,9 @@ function App() {
       const { data } = await client.auth.getSession()
       if (!active) return
       setUserEmail(data.session?.user.email ?? null)
+      const metadata = data.session?.user.user_metadata ?? {}
+      setProfile({ firstName: metadata.first_name ?? '', lastName: metadata.last_name ?? '', birthDate: metadata.birth_date ?? '' })
+      setSessionChecked(true)
       if (!data.session) return
       try {
         syncingRef.current = true
@@ -374,8 +381,12 @@ function App() {
       }
     }
     void loadCloud()
-    const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') setRecoveryMode(true)
       setUserEmail(session?.user.email ?? null)
+      const metadata = session?.user.user_metadata ?? {}
+      setProfile({ firstName: metadata.first_name ?? '', lastName: metadata.last_name ?? '', birthDate: metadata.birth_date ?? '' })
+      setSessionChecked(true)
       if (session) void loadCloud()
       else setCloudReady(false)
     })
@@ -473,14 +484,14 @@ function App() {
 
   const showToast = (message: string) => { setUndo(null); setToast(message) }
 
-  const handleAuth = async (email: string, password: string) => {
+  const handleAuth = async (email: string, password: string, details?: { firstName: string; lastName: string; birthDate: string }) => {
     if (!isSupabaseConfigured) {
       showToast('أضف إعدادات Supabase أولاً قبل تسجيل الدخول.')
       return
     }
     setAuthBusy(true)
     try {
-      const result = authMode === 'signin' ? await signIn(email, password) : await signUp(email, password)
+      const result = authMode === 'signin' ? await signIn(email, password) : await signUp(email, password, details ?? { firstName: '', lastName: '', birthDate: '' })
       if (result.error) throw result.error
       if (authMode === 'signup' && result.data.user && result.data.user.identities?.length === 0) {
         throw new Error('هذا البريد مسجل مسبقاً. استخدم تسجيل الدخول أو استعد كلمة المرور.')
@@ -492,6 +503,36 @@ function App() {
     } finally {
       setAuthBusy(false)
     }
+  }
+
+  const handlePasswordReset = async (email: string) => {
+    try {
+      const { error } = await requestPasswordReset(email)
+      if (error) throw error
+      setAuthOpen(false)
+      showToast('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'تعذر إرسال رابط الاستعادة.')
+    }
+  }
+
+  const handlePasswordUpdate = async (password: string) => {
+    try {
+      const { error } = await updatePassword(password)
+      if (error) throw error
+      setRecoveryMode(false)
+      showToast('تم تحديث كلمة المرور بنجاح.')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'تعذر تحديث كلمة المرور.')
+    }
+  }
+
+  const handleProfileUpdate = async (nextProfile: typeof profile) => {
+    const { error } = await updateProfile(nextProfile)
+    if (error) throw error
+    setProfile(nextProfile)
+    setProfileOpen(false)
+    showToast('تم تحديث بيانات ملفك الشخصي.')
   }
 
   const handleSignOut = async () => {
@@ -676,6 +717,13 @@ function App() {
     { id: 'insights', label: 'تحليل ومشاركة', icon: BarChart3 },
   ]
 
+  const displayName = profile.firstName || 'مستخدم'
+  const initials = displayName.slice(0, 1)
+
+  if (isSupabaseConfigured && !sessionChecked) return <div className="auth-screen"><div className="auth-loading">جارٍ التحقق من الحساب…</div></div>
+  if (isSupabaseConfigured && recoveryMode) return <AuthPanel recovery fullPage busy={authBusy} onPasswordUpdate={handlePasswordUpdate} onClose={() => setRecoveryMode(false)} />
+  if (isSupabaseConfigured && !userEmail) return <AuthPanel fullPage mode={authMode} busy={authBusy} onModeChange={setAuthMode} onSubmit={handleAuth} onForgot={handlePasswordReset} onClose={() => undefined} />
+
   return (
     <div className="app-shell">
       <aside className={`sidebar no-print ${menuOpen ? 'sidebar-open' : ''}`}>
@@ -700,7 +748,7 @@ function App() {
         <div className="sidebar-bottom">
           <div className="privacy-note"><ShieldCheck size={17} /><span>{userEmail ? 'مزامنة سحابية محمية' : 'بياناتك محفوظة محلياً على هذا الجهاز'}</span></div>
           <button className="nav-item muted" onClick={() => showToast('الإعدادات الشخصية ستتوفر في التحديث القادم.')}><Settings2 size={18} /><span>الإعدادات</span></button>
-          <button className="profile-chip" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)}><div className="avatar">م</div><div><strong>{userEmail ? userEmail : 'تسجيل الدخول'}</strong><span>{userEmail ? 'اضغط لتسجيل الخروج' : 'لمزامنة السجلات بين الأجهزة'}</span></div><MoreHorizontal size={17} /></button>
+          <button className="profile-chip" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)}><div className="avatar">{initials}</div><div><strong>{userEmail ? `${profile.firstName} ${profile.lastName}`.trim() : 'تسجيل الدخول'}</strong><span>{userEmail ? 'إعدادات الملف وتسجيل الخروج' : 'لمزامنة السجلات بين الأجهزة'}</span></div><MoreHorizontal size={17} /></button>
         </div>
       </aside>
 
@@ -709,14 +757,14 @@ function App() {
       <main className="main-content">
         <header className="topbar no-print">
           <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">{formatLongDate(today)}</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
-          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)} aria-label={userEmail ? 'تسجيل الخروج' : 'تسجيل الدخول'}>م</button></div>
+          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)} aria-label={userEmail ? 'تسجيل الخروج' : 'تسجيل الدخول'}>{initials}</button></div>
         </header>
 
         <div className="page-wrap">
           {view === 'overview' && (
             <>
               <section className="welcome-row">
-                <div><p className="section-kicker">ملخص اليوم {readings.some((item) => item.source === 'تجريبي') && <span className="demo-pill">بيانات عرض</span>}</p><h2>صباحك أهدأ مع معرفة أوضح.</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
+                <div><p className="section-kicker">ملخص اليوم {readings.some((item) => item.source === 'تجريبي') && <span className="demo-pill">بيانات عرض</span>}</p><h2>مرحباً {displayName}</h2><p className="muted-copy">آخر قراءة لديك <strong>{latest?.value ?? '—'} مج/دل</strong> · {latest ? formatLongDate(latest.date) : 'لم تسجل قراءة بعد'}</p></div>
                 <div className="quick-actions no-print"><button className="button secondary" onClick={openAddAndCamera}><ScanLine size={17} /> قراءة بالكاميرا</button><button className="button primary" onClick={openAdd}><Plus size={18} /> إضافة قراءة</button><input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={handleCameraChange} /></div>
               </section>
 
@@ -752,16 +800,28 @@ function App() {
           </button>
         ))}
       </nav>
-      {authOpen && <AuthPanel mode={authMode} busy={authBusy} onModeChange={setAuthMode} onSubmit={handleAuth} onClose={() => setAuthOpen(false)} />}
+      {authOpen && <AuthPanel mode={authMode} busy={authBusy} onModeChange={setAuthMode} onSubmit={handleAuth} onForgot={handlePasswordReset} onClose={() => setAuthOpen(false)} />}
+      {profileOpen && <ProfilePanel profile={profile} email={userEmail ?? ''} onSave={handleProfileUpdate} onSignOut={handleSignOut} onClose={() => setProfileOpen(false)} />}
       {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span>{undo && <button className="toast-undo" onClick={handleUndo}>تراجع</button>}<button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
     </div>
   )
 }
 
-function AuthPanel({ mode, busy, onModeChange, onSubmit, onClose }: { mode: 'signin' | 'signup'; busy: boolean; onModeChange: (mode: 'signin' | 'signup') => void; onSubmit: (email: string, password: string) => Promise<void>; onClose: () => void }) {
+function ProfilePanel({ profile, email, onSave, onSignOut, onClose }: { profile: { firstName: string; lastName: string; birthDate: string }; email: string; onSave: (profile: { firstName: string; lastName: string; birthDate: string }) => Promise<void>; onSignOut: () => Promise<void>; onClose: () => void }) {
+  const [draft, setDraft] = useState(profile)
+  const [busy, setBusy] = useState(false)
+  return <div className="modal-backdrop no-print" role="dialog" aria-modal="true" aria-label="إعدادات الملف الشخصي"><div className="panel auth-panel"><div className="panel-header"><div><p className="section-kicker">ملفي الصحي</p><h3>إعدادات الملف الشخصي</h3></div><button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button></div><p className="muted-copy">{email}</p><form onSubmit={async (event) => { event.preventDefault(); setBusy(true); try { await onSave(draft) } finally { setBusy(false) } }}><label className="field-label">الاسم الأول<input className="text-input" value={draft.firstName} onChange={(event) => setDraft({ ...draft, firstName: event.target.value })} required /></label><label className="field-label">الاسم الثاني<input className="text-input" value={draft.lastName} onChange={(event) => setDraft({ ...draft, lastName: event.target.value })} required /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={draft.birthDate} onChange={(event) => setDraft({ ...draft, birthDate: event.target.value })} required /></label><button className="button primary auth-submit" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التغييرات'}</button></form><button className="button secondary auth-submit" onClick={() => void onSignOut()}>تسجيل الخروج</button></div></div>
+}
+
+function AuthPanel({ mode = 'signin', busy, onModeChange, onSubmit, onForgot, recovery = false, fullPage = false, onPasswordUpdate, onClose }: { mode?: 'signin' | 'signup'; busy: boolean; onModeChange?: (mode: 'signin' | 'signup') => void; onSubmit?: (email: string, password: string, details?: { firstName: string; lastName: string; birthDate: string }) => Promise<void>; onForgot?: (email: string) => Promise<void>; recovery?: boolean; fullPage?: boolean; onPasswordUpdate?: (password: string) => Promise<void>; onClose: () => void }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  return <div className="modal-backdrop no-print" role="dialog" aria-modal="true" aria-label="تسجيل الدخول"><div className="panel auth-panel"><div className="panel-header"><div><p className="section-kicker">مزامنة آمنة</p><h3>{mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</h3></div><button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button></div><p className="muted-copy">احفظ سجلاتك في حسابك للوصول إليها من الهاتف والكمبيوتر.</p><form onSubmit={(event) => { event.preventDefault(); void onSubmit(email, password) }}><label className="field-label">البريد الإلكتروني<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" /></label><label className="field-label">كلمة المرور<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label><button className="button primary auth-submit" type="submit" disabled={busy}>{busy ? 'جارٍ التنفيذ…' : mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}</button></form><button className="link-button auth-switch" onClick={() => onModeChange(mode === 'signin' ? 'signup' : 'signin')}>{mode === 'signin' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button></div></div>
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [firstName, setFirstName] = useState('')
+  const [lastName, setLastName] = useState('')
+  const [birthDate, setBirthDate] = useState('')
+  const content = recovery ? <><p className="section-kicker">استعادة الحساب</p><h3>تعيين كلمة مرور جديدة</h3><form onSubmit={(event) => { event.preventDefault(); if (password !== confirmPassword) return; void onPasswordUpdate?.(password) }}><label className="field-label">كلمة المرور الجديدة<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required /></label><label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label><button className="button primary auth-submit" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ كلمة المرور'}</button></form></> : <><div className="panel-header"><div><p className="section-kicker">مزامنة آمنة</p><h3>{mode === 'signin' ? 'تسجيل الدخول' : 'إنشاء حساب جديد'}</h3></div>{!fullPage && <button className="icon-button" onClick={onClose} aria-label="إغلاق"><X size={18} /></button>}</div><p className="muted-copy">احفظ سجلاتك في حسابك للوصول إليها من الهاتف والكمبيوتر.</p><form onSubmit={(event) => { event.preventDefault(); void onSubmit?.(email, password, { firstName, lastName, birthDate }) }}>{mode === 'signup' && <><label className="field-label">الاسم الأول<input className="text-input" value={firstName} onChange={(event) => setFirstName(event.target.value)} required /></label><label className="field-label">الاسم الثاني<input className="text-input" value={lastName} onChange={(event) => setLastName(event.target.value)} required /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} required /></label></>}<label className="field-label">البريد الإلكتروني<input className="text-input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" /></label><label className="field-label">كلمة المرور<input className="text-input" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={6} required autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label>{mode === 'signup' && <label className="field-label">إعادة إدخال كلمة المرور<input className="text-input" type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={6} required /></label>}<button className="button primary auth-submit" type="submit" disabled={busy}>{busy ? 'جارٍ التنفيذ…' : mode === 'signin' ? 'دخول ومزامنة' : 'إنشاء الحساب'}</button></form>{mode === 'signin' && onForgot && <button className="link-button auth-switch" onClick={() => void onForgot(email)}>هل نسيت كلمة المرور؟</button>}<button className="link-button auth-switch" onClick={() => onModeChange?.(mode === 'signin' ? 'signup' : 'signin')}>{mode === 'signin' ? 'ليس لديك حساب؟ أنشئ حساباً' : 'لديك حساب؟ سجّل الدخول'}</button></> 
+  return <div className={`${fullPage ? 'auth-screen' : 'modal-backdrop no-print'}`} role="dialog" aria-modal="true" aria-label="حساب سُكّر هوم"><div className="panel auth-panel">{content}</div></div>
 }
 
 function ReadingRow({ reading, onEdit, onDelete, compact = false }: { reading: Reading; onEdit: (reading: Reading) => void; onDelete: (id: string) => void; compact?: boolean }) {

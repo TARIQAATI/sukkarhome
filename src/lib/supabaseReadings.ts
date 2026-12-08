@@ -34,9 +34,13 @@ function requireSupabase() {
   return supabase
 }
 
-export async function signUp(email: string, password: string) {
+export async function signUp(email: string, password: string, profile: { firstName: string; lastName: string; birthDate: string }) {
   const client = requireSupabase()
-  return client.auth.signUp({ email, password })
+  return client.auth.signUp({
+    email,
+    password,
+    options: { data: { first_name: profile.firstName, last_name: profile.lastName, birth_date: profile.birthDate } },
+  })
 }
 
 export async function signIn(email: string, password: string) {
@@ -47,6 +51,23 @@ export async function signIn(email: string, password: string) {
 export async function signOut() {
   const client = requireSupabase()
   return client.auth.signOut()
+}
+
+export async function requestPasswordReset(email: string) {
+  const client = requireSupabase()
+  return client.auth.resetPasswordForEmail(email, {
+    redirectTo: `${window.location.origin}${window.location.pathname}`,
+  })
+}
+
+export async function updatePassword(password: string) {
+  const client = requireSupabase()
+  return client.auth.updateUser({ password })
+}
+
+export async function updateProfile(profile: { firstName: string; lastName: string; birthDate: string }) {
+  const client = requireSupabase()
+  return client.auth.updateUser({ data: { first_name: profile.firstName, last_name: profile.lastName, birth_date: profile.birthDate } })
 }
 
 function toCloudRow(reading: CloudReading, userId: string): CloudRow {
