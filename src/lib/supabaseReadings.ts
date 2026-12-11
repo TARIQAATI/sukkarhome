@@ -182,3 +182,11 @@ export async function updateManagedProfile(id: string, changes: Pick<ProfileReco
   if (error) throw error
   return data as ProfileRecord
 }
+
+export async function manageUsers(payload: Record<string, unknown>) {
+  const client = requireSupabase()
+  const { data, error } = await client.functions.invoke('manage-users', { body: payload })
+  if (error) throw error
+  if (data?.error) throw new Error(data.message ?? 'تعذر تنفيذ عملية إدارة المستخدم.')
+  return data as { profile?: ProfileRecord; success?: boolean }
+}

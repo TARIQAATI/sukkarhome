@@ -3,7 +3,7 @@ import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } 
 import type { Worker as TesseractWorker } from 'tesseract.js'
 import { readMeterDigits } from './lib/meterVision'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { deleteMyReading, getMyProfile, listMyReadings, listProfiles, requestPasswordReset, signIn, signOut, signUp, updateManagedProfile, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
+import { deleteMyReading, getMyProfile, listMyReadings, listProfiles, manageUsers, requestPasswordReset, signIn, signOut, signUp, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
 import type { ProfileRecord } from './lib/supabaseReadings'
 import {
   Activity,
@@ -586,7 +586,8 @@ function App() {
 
   const handleManagedProfileUpdate = async (id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) => {
     try {
-      const updated = await updateManagedProfile(id, changes)
+      const { profile: updated } = await manageUsers({ action: 'update', id, ...changes })
+      if (!updated) throw new Error('تعذر استلام الملف المحدث من الوظيفة الخلفية.')
       setAdminProfiles((items) => items.map((item) => item.id === id ? updated : item))
       if (id === currentProfile?.id) setCurrentProfile(updated)
       showToast('تم حفظ تعديلات المستخدم.')
@@ -855,7 +856,7 @@ function App() {
 
           {view === 'insights' && <InsightsView readings={periodReadings} stats={periodStats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
 
-          {view === 'admin' && (isAdmin ? <AdminView profiles={adminProfiles} loading={adminLoading} error={adminError} currentUserId={currentProfile?.id ?? ''} onRefresh={loadAdminProfiles} onSave={handleManagedProfileUpdate} onInvite={() => showToast('إضافة حساب Auth جديد تحتاج Edge Function آمنة؛ لم يتم تنفيذها من المتصفح حفاظاً على مفتاح الخدمة.')} /> : <section className="panel access-denied"><ShieldCheck size={30} /><h2>لا تملك صلاحية الوصول</h2><p>هذه الصفحة متاحة لمسؤول النظام النشط فقط.</p><button className="button primary" onClick={() => setView('overview')}>العودة للرئيسية</button></section>)}
+          {view === 'admin' && (isAdmin ? <AdminView profiles={adminProfiles} loading={adminLoading} error={adminError} currentUserId={currentProfile?.id ?? ''} onRefresh={loadAdminProfiles} onSave={handleManagedProfileUpdate} onInvite={() => showToast('سيتم تفعيل نموذج إنشاء الحساب عبر Edge Function بعد نشرها في Supabase.')} /> : <section className="panel access-denied"><ShieldCheck size={30} /><h2>لا تملك صلاحية الوصول</h2><p>هذه الصفحة متاحة لمسؤول النظام النشط فقط.</p><button className="button primary" onClick={() => setView('overview')}>العودة للرئيسية</button></section>)}
         </div>
         <footer className="app-footer no-print"><span>سُكّر هوم · أداة متابعة منزلية</span><span>البيانات تبقى على جهازك · <button onClick={() => showToast('هذه الأداة للمراقبة المنزلية ولا تستبدل استشارة الطبيب.')}>تنبيه صحي</button></span></footer>
       </main>
