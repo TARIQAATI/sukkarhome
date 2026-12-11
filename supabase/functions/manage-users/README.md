@@ -30,7 +30,7 @@ supabase functions deploy manage-users
 وأضف:
 
 ```text
-SUPABASE_SERVICE_ROLE_KEY = المفتاح السري للخادم فقط
+ADMIN_SERVICE_ROLE_KEY = المفتاح السري للخادم فقط
 ```
 
 تكون `SUPABASE_URL` و`SUPABASE_ANON_KEY` متاحين عادةً تلقائياً للوظيفة. إذا طلبت لوحة Supabase إضافتهما، استخدم قيم المشروع نفسها، وليس مفتاح `service_role` مكان المفتاح العام.

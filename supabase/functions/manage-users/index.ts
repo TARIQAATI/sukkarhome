@@ -23,7 +23,7 @@ Deno.serve(async (request) => {
   try {
     const supabaseUrl = requiredEnv('SUPABASE_URL')
     const anonKey = requiredEnv('SUPABASE_ANON_KEY')
-    const serviceRoleKey = requiredEnv('SUPABASE_SERVICE_ROLE_KEY')
+    const serviceRoleKey = requiredEnv('ADMIN_SERVICE_ROLE_KEY')
     const authorization = request.headers.get('Authorization')
     const token = authorization?.replace(/^Bearer\s+/i, '').trim()
     if (!token) return json({ error: 'missing_authorization', message: 'يجب تسجيل الدخول أولاً.' }, 401)
