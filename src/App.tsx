@@ -3,7 +3,8 @@ import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } 
 import type { Worker as TesseractWorker } from 'tesseract.js'
 import { readMeterDigits } from './lib/meterVision'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import { deleteMyReading, listMyReadings, requestPasswordReset, signIn, signOut, signUp, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
+import { deleteMyReading, getMyProfile, listMyReadings, listProfiles, requestPasswordReset, signIn, signOut, signUp, updateManagedProfile, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
+import type { ProfileRecord } from './lib/supabaseReadings'
 import {
   Activity,
   ArrowDownLeft,
@@ -36,7 +37,7 @@ import {
 } from 'lucide-react'
 
 type Tag = 'صيام' | 'قبل الطعام' | 'بعد الطعام'
-type View = 'overview' | 'log' | 'add' | 'insights'
+type View = 'overview' | 'log' | 'add' | 'insights' | 'admin'
 
 type Reading = {
   id: string
@@ -144,7 +145,7 @@ const getValueTone = (value: number, tag?: Tag) => {
 }
 
 const toneText = { low: 'منخفضة — اتبع خطة طبيبك', good: 'ضمن النطاق العام', watch: 'أعلى قليلاً من النطاق العام', high: 'مرتفعة — راجع طبيبك إن تكرر ذلك' }
-const shortLabels: Record<View, string> = { overview: 'الرئيسية', log: 'السجل', add: 'إضافة', insights: 'التحليل' }
+const shortLabels: Record<View, string> = { overview: 'الرئيسية', log: 'السجل', add: 'إضافة', insights: 'التحليل', admin: 'الإدارة' }
 
 const tagClass = (tag: Tag) => {
   if (tag === 'صيام') return 'tag tag-fast'
@@ -319,6 +320,10 @@ function App() {
   const [readings, setReadings] = useState<Reading[]>(readStored)
   const [userEmail, setUserEmail] = useState<string | null>(null)
   const [profile, setProfile] = useState({ firstName: '', lastName: '', birthDate: '' })
+  const [currentProfile, setCurrentProfile] = useState<ProfileRecord | null>(null)
+  const [adminProfiles, setAdminProfiles] = useState<ProfileRecord[]>([])
+  const [adminLoading, setAdminLoading] = useState(false)
+  const [adminError, setAdminError] = useState('')
   const [authOpen, setAuthOpen] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
   const [authError, setAuthError] = useState('')
@@ -361,6 +366,17 @@ function App() {
       setUserEmail(data.session?.user.email ?? null)
       const metadata = data.session?.user.user_metadata ?? {}
       setProfile({ firstName: metadata.first_name ?? '', lastName: metadata.last_name ?? '', birthDate: metadata.birth_date ?? '' })
+      if (data.session) {
+        try {
+          const ownProfile = await getMyProfile()
+          if (active) setCurrentProfile(ownProfile)
+        } catch (error) {
+          console.error('Supabase profile load failed', error)
+          if (active) setCurrentProfile(null)
+        }
+      } else {
+        setCurrentProfile(null)
+      }
       setSessionChecked(true)
       if (!data.session) return
       try {
@@ -387,6 +403,7 @@ function App() {
       setUserEmail(session?.user.email ?? null)
       const metadata = session?.user.user_metadata ?? {}
       setProfile({ firstName: metadata.first_name ?? '', lastName: metadata.last_name ?? '', birthDate: metadata.birth_date ?? '' })
+      if (!session) setCurrentProfile(null)
       setSessionChecked(true)
       if (session) void loadCloud()
       else setCloudReady(false)
@@ -399,6 +416,10 @@ function App() {
     const realReadings = readings.filter((reading) => reading.source !== 'تجريبي')
     void upsertMyReadings(realReadings).catch(() => showToast('تعذر مزامنة التعديل؛ سيبقى محفوظاً محلياً.'))
   }, [readings, userEmail, cloudReady])
+
+  useEffect(() => {
+    if (view === 'admin' && currentProfile?.role === 'admin' && currentProfile.status === 'active') void loadAdminProfiles()
+  }, [view, currentProfile?.id, currentProfile?.role, currentProfile?.status])
 
   useEffect(() => {
     if (!toast) return
@@ -547,6 +568,33 @@ function App() {
     setProfile(nextProfile)
     setProfileOpen(false)
     showToast('تم تحديث بيانات ملفك الشخصي.')
+  }
+
+  const loadAdminProfiles = async () => {
+    if (!isAdmin) return
+    setAdminLoading(true)
+    setAdminError('')
+    try {
+      setAdminProfiles(await listProfiles())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'تعذر تحميل ملفات المستخدمين.'
+      setAdminError(message)
+    } finally {
+      setAdminLoading(false)
+    }
+  }
+
+  const handleManagedProfileUpdate = async (id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) => {
+    try {
+      const updated = await updateManagedProfile(id, changes)
+      setAdminProfiles((items) => items.map((item) => item.id === id ? updated : item))
+      if (id === currentProfile?.id) setCurrentProfile(updated)
+      showToast('تم حفظ تعديلات المستخدم.')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'تعذر حفظ تعديل المستخدم.'
+      showToast(message)
+      throw error
+    }
   }
 
   const handleSignOut = async () => {
@@ -729,10 +777,12 @@ function App() {
     { id: 'log', label: 'سجل القراءات', icon: ClipboardList },
     { id: 'add', label: 'إضافة قراءة', icon: Plus },
     { id: 'insights', label: 'تحليل ومشاركة', icon: BarChart3 },
+    ...(currentProfile?.role === 'admin' && currentProfile.status === 'active' ? [{ id: 'admin' as const, label: 'إدارة المستخدمين', icon: ShieldCheck }] : []),
   ]
 
   const displayName = profile.firstName || 'مستخدم'
   const initials = displayName.slice(0, 1)
+  const isAdmin = currentProfile?.role === 'admin' && currentProfile.status === 'active'
 
   if (isSupabaseConfigured && !sessionChecked) return <div className="auth-screen"><div className="auth-loading">جارٍ التحقق من الحساب…</div></div>
   if (isSupabaseConfigured && recoveryMode) return <AuthPanel recovery fullPage busy={authBusy} errorMessage={authError} onPasswordUpdate={handlePasswordUpdate} onClose={() => setRecoveryMode(false)} />
@@ -804,11 +854,13 @@ function App() {
           {view === 'log' && <LogView readings={readings} period={period} setPeriod={setPeriod} onEdit={handleEdit} onDelete={handleDelete} onAdd={openAdd} onExport={exportCSV} />}
 
           {view === 'insights' && <InsightsView readings={periodReadings} stats={periodStats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
+
+          {view === 'admin' && (isAdmin ? <AdminView profiles={adminProfiles} loading={adminLoading} error={adminError} currentUserId={currentProfile?.id ?? ''} onRefresh={loadAdminProfiles} onSave={handleManagedProfileUpdate} onInvite={() => showToast('إضافة حساب Auth جديد تحتاج Edge Function آمنة؛ لم يتم تنفيذها من المتصفح حفاظاً على مفتاح الخدمة.')} /> : <section className="panel access-denied"><ShieldCheck size={30} /><h2>لا تملك صلاحية الوصول</h2><p>هذه الصفحة متاحة لمسؤول النظام النشط فقط.</p><button className="button primary" onClick={() => setView('overview')}>العودة للرئيسية</button></section>)}
         </div>
         <footer className="app-footer no-print"><span>سُكّر هوم · أداة متابعة منزلية</span><span>البيانات تبقى على جهازك · <button onClick={() => showToast('هذه الأداة للمراقبة المنزلية ولا تستبدل استشارة الطبيب.')}>تنبيه صحي</button></span></footer>
       </main>
       <nav className={`bottom-nav no-print ${view === 'add' ? 'is-hidden' : ''}`} aria-label="التنقل السريع">
-        {navItems.map(({ id, icon: Icon }) => (
+        {navItems.filter(({ id }) => id !== 'admin').map(({ id, icon: Icon }) => (
           <button key={id} className={`bottom-item ${view === id ? 'active' : ''} ${id === 'add' ? 'fab' : ''}`} aria-current={view === id ? 'page' : undefined} onClick={() => (id === 'add' ? openAdd() : setView(id))}>
             <Icon size={id === 'add' ? 24 : 20} /><span>{shortLabels[id]}</span>
           </button>
@@ -819,6 +871,30 @@ function App() {
       {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span>{undo && <button className="toast-undo" onClick={handleUndo}>تراجع</button>}<button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
     </div>
   )
+}
+
+function AdminView({ profiles, loading, error, currentUserId, onRefresh, onSave, onInvite }: { profiles: ProfileRecord[]; loading: boolean; error: string; currentUserId: string; onRefresh: () => Promise<void>; onSave: (id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) => Promise<void>; onInvite: () => void }) {
+  const [query, setQuery] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draft, setDraft] = useState<Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'> | null>(null)
+  const [busy, setBusy] = useState(false)
+  const filtered = profiles.filter((item) => `${item.first_name} ${item.last_name} ${item.email}`.toLowerCase().includes(query.toLowerCase().trim()))
+  const beginEdit = (item: ProfileRecord) => {
+    setEditingId(item.id)
+    setDraft({ first_name: item.first_name, last_name: item.last_name, birth_date: item.birth_date, role: item.role, status: item.status })
+  }
+  const save = async () => {
+    if (!editingId || !draft) return
+    setBusy(true)
+    try {
+      await onSave(editingId, draft)
+      setEditingId(null)
+      setDraft(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <section className="admin-view"><div className="view-heading"><div><p className="section-kicker">صلاحيات النظام</p><h2>إدارة المستخدمين</h2><p className="muted-copy">تحكم في حالة الحساب ودوره وبيانات الملف الشخصي. عزل سجلات السكر يتم عبر RLS في Supabase.</p></div><div className="heading-actions no-print"><button className="button secondary" onClick={() => void onRefresh()} disabled={loading}><RefreshCw size={16} className={loading ? 'spin' : ''} /> تحديث</button><button className="button primary" onClick={onInvite}><Plus size={17} /> إضافة مستخدم</button></div></div><div className="admin-summary"><div className="panel admin-stat"><span>إجمالي الحسابات</span><strong>{profiles.length}</strong></div><div className="panel admin-stat"><span>حسابات نشطة</span><strong>{profiles.filter((item) => item.status === 'active').length}</strong></div><div className="panel admin-stat"><span>مسؤولون</span><strong>{profiles.filter((item) => item.role === 'admin').length}</strong></div></div><div className="panel admin-panel"><div className="admin-toolbar"><label className="field-label">بحث عن مستخدم<input className="text-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="الاسم أو البريد الإلكتروني" /></label><span className="result-count">{filtered.length} مستخدم</span></div>{error && <div className="auth-error" role="alert">{error}</div>}{loading ? <div className="empty-state"><RefreshCw size={28} className="spin" /><p>جارٍ تحميل المستخدمين…</p></div> : filtered.length === 0 ? <div className="empty-state"><ShieldCheck size={28} /><h3>لا توجد نتائج</h3><p>تأكد من كلمة البحث أو نفّذ تحديثاً.</p></div> : <div className="admin-table">{filtered.map((item) => { const isEditing = editingId === item.id && draft; return <div className={`admin-user-row ${item.status === 'suspended' ? 'is-suspended' : ''}`} key={item.id}>{isEditing ? <div className="admin-edit-form"><div className="form-grid two"><label className="field-label">الاسم الأول<input className="text-input" value={draft.first_name} onChange={(event) => setDraft({ ...draft, first_name: event.target.value })} /></label><label className="field-label">الاسم الثاني<input className="text-input" value={draft.last_name} onChange={(event) => setDraft({ ...draft, last_name: event.target.value })} /></label><label className="field-label">تاريخ الميلاد<input className="text-input" type="date" value={draft.birth_date ?? ''} onChange={(event) => setDraft({ ...draft, birth_date: event.target.value || null })} /></label><label className="field-label">الدور<select className="text-input" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value as ProfileRecord['role'] })}><option value="user">مستخدم</option><option value="admin">مسؤول</option></select></label></div><div className="admin-edit-actions"><button className="button secondary" onClick={() => { setEditingId(null); setDraft(null) }}>إلغاء</button><button className="button primary" onClick={() => void save()} disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ التعديل'}</button></div></div> : <><div className="admin-user-main"><div className="avatar">{(item.first_name || item.email).slice(0, 1).toUpperCase()}</div><div><strong>{`${item.first_name} ${item.last_name}`.trim() || 'بدون اسم'}</strong><span>{item.email}</span></div></div><div className="admin-badges"><span className={`admin-badge ${item.role}`}>{item.role === 'admin' ? 'مسؤول' : 'مستخدم'}</span><span className={`admin-badge ${item.status}`}>{item.status === 'active' ? 'نشط' : 'موقوف'}</span></div><div className="admin-row-actions"><button className="button secondary" onClick={() => beginEdit(item)}><Pencil size={15} /> تعديل</button><button className={`button ${item.status === 'active' ? 'danger' : 'soft'}`} disabled={item.id === currentUserId && item.status === 'active'} onClick={() => void onSave(item.id, { first_name: item.first_name, last_name: item.last_name, birth_date: item.birth_date, role: item.role, status: item.status === 'active' ? 'suspended' : 'active' })}>{item.status === 'active' ? 'إيقاف' : 'تفعيل'}</button></div></>}</div>})}</div>}</div><div className="admin-security-note"><ShieldCheck size={18} /><div><strong>حماية الحسابات</strong><p>تعديل الملفات يمر عبر RLS ولا يظهر هذا القسم إلا لمسؤول نشط. إنشاء أو حذف حسابات تسجيل الدخول يتطلب Edge Function بمفتاح الخدمة، لذلك لا يتم تنفيذه من المتصفح.</p></div></div></section>
 }
 
 function ProfilePanel({ profile, email, onSave, onSignOut, onClose }: { profile: { firstName: string; lastName: string; birthDate: string }; email: string; onSave: (profile: { firstName: string; lastName: string; birthDate: string }) => Promise<void>; onSignOut: () => Promise<void>; onClose: () => void }) {

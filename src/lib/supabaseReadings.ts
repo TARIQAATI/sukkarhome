@@ -145,3 +145,40 @@ export async function deleteMyReading(id: string) {
   const { error } = await client.from('glucose_readings').delete().eq('id', id)
   if (error) throw error
 }
+
+export type ProfileRecord = {
+  id: string
+  email: string
+  first_name: string
+  last_name: string
+  birth_date: string | null
+  role: 'admin' | 'user'
+  status: 'active' | 'suspended'
+  created_at: string
+  updated_at: string
+}
+
+export async function getMyProfile(): Promise<ProfileRecord | null> {
+  const client = requireSupabase()
+  const { data: userResult, error: userError } = await client.auth.getUser()
+  if (userError) throw userError
+  if (!userResult.user) return null
+
+  const { data, error } = await client.from('profiles').select('*').eq('id', userResult.user.id).maybeSingle()
+  if (error) throw error
+  return data as ProfileRecord | null
+}
+
+export async function listProfiles(): Promise<ProfileRecord[]> {
+  const client = requireSupabase()
+  const { data, error } = await client.from('profiles').select('*').order('created_at', { ascending: false })
+  if (error) throw error
+  return (data as ProfileRecord[]) ?? []
+}
+
+export async function updateManagedProfile(id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) {
+  const client = requireSupabase()
+  const { data, error } = await client.from('profiles').update({ ...changes, updated_at: new Date().toISOString() }).eq('id', id).select('*').single()
+  if (error) throw error
+  return data as ProfileRecord
+}
