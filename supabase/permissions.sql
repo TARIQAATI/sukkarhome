@@ -54,6 +54,29 @@ grant select, insert, update, delete on public.profiles to authenticated;
 
 grant usage on schema public to authenticated;
 
+-- حماية إضافية: المستخدم العادي لا يستطيع تغيير دوره أو حالته أو بريده
+-- حتى لو أرسل طلب UPDATE مباشرة إلى Supabase.
+create or replace function public.protect_profile_security_fields()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is not null and old.id = auth.uid() and not public.is_admin() then
+    new.email = old.email;
+    new.role = old.role;
+    new.status = old.status;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists protect_profile_security_fields on public.profiles;
+create trigger protect_profile_security_fields
+before update on public.profiles
+for each row execute function public.protect_profile_security_fields();
+
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
