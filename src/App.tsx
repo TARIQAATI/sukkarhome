@@ -126,12 +126,16 @@ const sortReadings = (items: Reading[]) =>
 
 const normalizeImportHeader = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '')
 const importValue = (row: Record<string, unknown>, names: string[]) => {
-  const key = Object.keys(row).find((item) => names.includes(normalizeImportHeader(item)))
+  const normalizedNames = names.map(normalizeImportHeader)
+  const key = Object.keys(row).find((item) => {
+    const normalized = normalizeImportHeader(item)
+    return normalizedNames.some((name) => normalized === name || normalized.includes(name) || name.includes(normalized))
+  })
   return key ? row[key] : ''
 }
 const excelDateToInput = (value: unknown) => {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return toInputDate(value)
-  const text = String(value ?? '').trim()
+  const text = String(value ?? '').trim().split(/[T ]/)[0]
   if (!text) return ''
   if (/^\d+(\.\d+)?$/.test(text) && Number(text) > 20000) {
     const date = XLSX.SSF.parse_date_code(Number(text))
@@ -154,9 +158,10 @@ const excelTimeToInput = (value: unknown) => {
   return match ? `${String(Number(match[1]) % 24).padStart(2, '0')}:${match[2]}` : ''
 }
 const rowToImportedReading = (row: Record<string, unknown>, index: number): Reading | null => {
-  const date = excelDateToInput(importValue(row, ['التاريخ', 'date', 'measureddate', 'measurementdate']))
-  const time = excelTimeToInput(importValue(row, ['الوقت', 'time', 'measuredtime', 'measurementtime']))
-  const rawValue = String(importValue(row, ['سكرالدم', 'glucose', 'glucosevalue', 'bloodglucose', 'value'])).replace(',', '.')
+  const combinedDate = importValue(row, ['التاريخوالوقت', 'datetime', 'timestamp', 'measuredat'])
+  const date = excelDateToInput(importValue(row, ['التاريخ', 'date', 'measureddate', 'measurementdate']) || combinedDate)
+  const time = excelTimeToInput(importValue(row, ['الوقت', 'time', 'measuredtime', 'measurementtime']) || combinedDate)
+  const rawValue = String(importValue(row, ['سكرالدم', 'سكر', 'glucose', 'glucosevalue', 'bloodglucose', 'value', 'reading'])).replace(',', '.')
   const value = Number(rawValue.replace(/[^\d.]/g, ''))
   if (!date || !Number.isFinite(value) || value < 20 || value > 600) return null
   const rawTag = String(importValue(row, ['العلامة', 'tag', 'readingtag', 'readingtype'])).trim()
@@ -391,6 +396,7 @@ function App() {
   const [importSkipped, setImportSkipped] = useState(0)
   const [importFile, setImportFile] = useState('')
   const [importBusy, setImportBusy] = useState(false)
+  const [importMessage, setImportMessage] = useState('')
   const cameraInput = useRef<HTMLInputElement>(null)
   const resetTap = useRef(0)
   const syncingRef = useRef(false)
@@ -433,7 +439,8 @@ function App() {
           const localReal = local.filter((reading) => reading.source !== 'تجريبي')
           const merged = cloudReadings.length ? cloudReadings : localReal
           if (!cloudReadings.length && localReal.length) void upsertMyReadings(localReal)
-          return sortReadings(merged.length ? merged : seedReadings())
+          // الحساب الجديد يبدأ بسجل فارغ؛ بيانات العرض لا تُعاد تلقائياً بعد الحذف.
+          return sortReadings(merged)
         })
         setCloudReady(true)
       } catch (error) {
@@ -534,8 +541,9 @@ function App() {
 
   const daysWithReadings = Object.keys(dailyCounts).length
   const missingDays = Math.max(0, 7 - daysWithReadings)
-  const hasDailyLimit = Object.values(dailyCounts).some((count) => count > 3)
-  const weeklyPercent = Math.min(100, Math.round((weekReadings.length / 21) * 100))
+  // ثلاثة قياسات يومياً هدف إرشادي فقط، وليس حداً يمنع المستخدم أو ينبهه.
+  const hasDailyLimit = false
+  const weeklyPercent = Math.min(100, Math.round((daysWithReadings / 7) * 100))
   const latest = [...readings].sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`))[0]
 
   const chartData = useMemo(() => {
@@ -835,6 +843,7 @@ function App() {
     if (!file) return
     setImportBusy(true)
     setImportFile(file.name)
+    setImportMessage('جارٍ تحليل الصفوف…')
     try {
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
@@ -844,12 +853,14 @@ function App() {
       const unique = parsed.filter((item) => !existingKeys.has(`${item.date}|${item.time}|${item.value}`))
       setImportRows(unique)
       setImportSkipped(rows.length - unique.length)
+      setImportMessage(unique.length ? `تم العثور على ${unique.length} قراءة صالحة${rows.length - unique.length ? `، وتم تجاهل ${rows.length - unique.length} صفوف غير صالحة أو مكررة.` : '.'}` : `لم يتم العثور على قراءة صالحة. تم فحص ${rows.length} صفوف.`)
       if (!rows.length) showToast('الملف لا يحتوي على صفوف بيانات.')
       else if (!unique.length) showToast('لم توجد قراءات جديدة قابلة للاستيراد.')
       else showToast(`تمت قراءة ${unique.length} قراءة. راجع المعاينة قبل الحفظ.`)
     } catch (error) {
       setImportRows([])
       setImportSkipped(0)
+      setImportMessage('تعذر قراءة الملف. تأكد من أنه CSV أو Excel وأن الصف الأول يحتوي أسماء الأعمدة.')
       showToast(error instanceof Error ? `تعذر قراءة الملف: ${error.message}` : 'تعذر قراءة ملف Excel أو CSV.')
     } finally { setImportBusy(false) }
   }
@@ -930,7 +941,7 @@ function App() {
 
               <section className="stat-grid">
                 <div className="stat-card featured"><div className="stat-card-top"><span className="stat-icon teal"><Droplets size={17} /></span><span className="stat-label">متوسط آخر ٧ أيام</span><span className={`trend ${trendPercent !== null && trendPercent <= 0 ? 'good' : 'caution'}`}>{trendPercent === null ? 'لا مقارنة' : <>{trendPercent <= 0 ? <ArrowDownLeft size={14} /> : <ArrowUpLeft size={14} />} {Math.abs(trendPercent)}%</>}</span></div><div className="stat-value">{stats.average || '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{trendPercent === null ? 'تحتاج أسبوعاً سابقاً للمقارنة' : 'مقارنة بالأسبوع السابق'}</span><span className="tiny-spark"><i /><i /><i /><i /><i /><i /></span></div></div>
-                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon orange"><ClipboardList size={17} /></span><span className="stat-label">اختبارات هذا الأسبوع</span><span className="stat-target">من ٢١</span></div><div className="stat-value">{weekReadings.length} <small>اختبار</small></div><div className="progress-line"><span style={{ width: `${weeklyPercent}%` }} /></div><div className="stat-foot"><span>{weeklyPercent}% من الهدف الأسبوعي</span><span>{21 - weekReadings.length > 0 ? `متبقي ${21 - weekReadings.length}` : 'اكتمل الهدف'}</span></div></div>
+                <div className="stat-card"><div className="stat-card-top"><span className="stat-icon orange"><ClipboardList size={17} /></span><span className="stat-label">قياسات هذا الأسبوع</span><span className="stat-target">هدف إرشادي</span></div><div className="stat-value">{weekReadings.length} <small>قراءة</small></div><div className="progress-line"><span style={{ width: `${weeklyPercent}%` }} /></div><div className="stat-foot"><span>تغطية {daysWithReadings} من ٧ أيام</span><span>غير إلزامي</span></div></div>
                 <div className="stat-card"><div className="stat-card-top"><span className="stat-icon purple"><HeartPulse size={17} /></span><span className="stat-label">تقدير HbA1c</span><span className="info-mini"><Info size={13} /></span></div><div className="stat-value">{stats.a1c} <small>%</small></div><div className="stat-foot"><span>تقديري من متوسط القراءات</span><span className="neutral-dot" /> ليس تشخيصاً</div></div>
                 <div className="stat-card"><div className="stat-card-top"><span className="stat-icon blue"><Clock3 size={17} /></span><span className="stat-label">آخر قراءة</span><span className={`reading-dot ${latest ? getValueTone(latest.value, latest.tag) : ''}`} /></div><div className="stat-value">{latest?.value ?? '—'} <small>مج/دل</small></div><div className="stat-foot"><span>{latest ? latest.time : '—'}</span><span>{latest ? formatDate(latest.date) : 'أضف أول قراءة'}</span></div></div>
               </section>
@@ -938,7 +949,7 @@ function App() {
               <section className="dashboard-grid">
                 <div className="panel chart-panel"><div className="panel-header"><div><p className="section-kicker">رسم الاتجاه</p><h3>قراءات الأيام السبعة</h3></div><div className="legend"><span><i className="legend-dot dot-teal" />متوسط اليوم</span><span><i className="legend-dot dot-orange" />كل قراءة</span></div></div><div className="chart-area"><div className="chart-y"><span>180</span><span>120</span><span>60</span><span>0</span></div><div className="chart-bars">{chartData.map((item) => <div className="chart-column" key={item.key}><div className="bar-wrap">{item.count > 0 && <span className="bar-value">{item.average}</span>}<div className={`chart-bar ${item.average > 140 ? 'warning' : ''}`} style={{ height: `${item.average ? Math.max(10, Math.min(90, (item.average / 200) * 100)) : 5}%` }} /></div><span className="chart-day">{item.label}</span><small>{item.count ? `${item.count} قياس` : '—'}</small></div>)}</div></div><div className="chart-caption"><span><i className="axis-line" /> متوسط القراءة اليومي بوحدة مج/دل</span><button className="link-button" onClick={() => setView('insights')}>عرض التحليل الكامل <ChevronLeft size={14} /></button></div></div>
 
-                <div className="panel adherence-panel"><div className="panel-header"><div><p className="section-kicker">إيقاعك الأسبوعي</p><h3>الالتزام بالقياس</h3></div><button className="icon-button" onClick={() => showToast('الهدف الموصى به هنا هو ٣ قراءات يومياً لمدة ٧ أيام.')}><Info size={17} /></button></div><div className="ring-wrap"><div className="progress-ring" style={{ '--progress': `${weeklyPercent * 3.6}deg` } as CSSProperties}><div><strong>{weeklyPercent}%</strong><span>من الهدف</span></div></div><div className="ring-copy"><strong>{weekReadings.length} من ٢١</strong><span>قراءة مسجلة</span><small><Check size={13} /> {daysWithReadings} أيام بها قياسات</small></div></div><div className={`alert-note ${hasDailyLimit || missingDays > 0 ? 'attention' : 'success'}`}><span className="alert-icon">{hasDailyLimit || missingDays > 0 ? <BellRing size={16} /> : <Check size={16} />}</span><p>{hasDailyLimit ? 'يوجد يوم تجاوز ٣ اختبارات. وزّع القياسات على اليوم.' : missingDays > 0 ? `بقي ${missingDays} ${missingDays === 1 ? 'يوم' : 'أيام'} بلا قياس هذا الأسبوع.` : 'ممتاز، لديك تغطية يومية متوازنة هذا الأسبوع.'}</p></div></div>
+                <div className="panel adherence-panel"><div className="panel-header"><div><p className="section-kicker">إيقاعك الأسبوعي</p><h3>تغطية الأيام</h3></div><button className="icon-button" onClick={() => showToast('٣ قراءات يومياً لمدة ٧ أيام هدف إرشادي فقط، وليس شرطاً أو التزاماً.') }><Info size={17} /></button></div><div className="ring-wrap"><div className="progress-ring" style={{ '--progress': `${weeklyPercent * 3.6}deg` } as CSSProperties}><div><strong>{weeklyPercent}%</strong><span>تغطية الأيام</span></div></div><div className="ring-copy"><strong>{weekReadings.length} قراءة</strong><span>مسجلة هذا الأسبوع</span><small><Check size={13} /> {daysWithReadings} أيام بها قياسات · هدف اختياري</small></div></div><div className={`alert-note ${missingDays > 0 ? 'attention' : 'success'}`}><span className="alert-icon">{missingDays > 0 ? <BellRing size={16} /> : <Check size={16} />}</span><p>{missingDays > 0 ? `لديك ${missingDays} ${missingDays === 1 ? 'يوم' : 'أيام'} بلا قياس هذا الأسبوع — للمعلومة فقط.` : 'لديك قراءة في كل أيام الأسبوع.'}</p></div></div>
               </section>
 
               <section className="bottom-grid"><div className="panel recent-panel"><div className="panel-header"><div><p className="section-kicker">نشاطك الأخير</p><h3>آخر القراءات</h3></div><button className="link-button" onClick={() => setView('log')}>عرض السجل <ChevronLeft size={14} /></button></div><div className="reading-list">{readings.slice(0, 4).map((reading) => <ReadingRow key={reading.id} reading={reading} onEdit={handleEdit} onDelete={handleDelete} compact />)}</div></div><div className="panel tip-panel"><div className="tip-illustration"><Utensils size={25} /></div><div><p className="section-kicker">تذكير اليوم</p><h3>سجّل الوجبة لا الرقم فقط</h3><p>إضافة وصف بسيط للوجبة والكربوهيدرات تساعدك على فهم سبب تغيّر القراءة.</p><button className="text-action" onClick={openAdd}>أضف ملاحظة لقراءة <ArrowUpLeft size={15} /></button></div></div></section>
@@ -951,7 +962,7 @@ function App() {
 
           {view === 'insights' && <InsightsView readings={periodReadings} stats={periodStats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
 
-          {view === 'import' && <ImportReadingsView fileName={importFile} rows={importRows} skipped={importSkipped} busy={importBusy} onFile={handleImportFile} onCommit={commitImportedRows} onClear={() => { setImportRows([]); setImportFile(''); setImportSkipped(0) }} />}
+          {view === 'import' && <ImportReadingsView fileName={importFile} message={importMessage} rows={importRows} skipped={importSkipped} busy={importBusy} onFile={handleImportFile} onCommit={commitImportedRows} onClear={() => { setImportRows([]); setImportFile(''); setImportSkipped(0); setImportMessage('') }} />}
 
           {view === 'admin' && (isAdmin ? <AdminView profiles={adminProfiles} loading={adminLoading} error={adminError} currentUserId={currentProfile?.id ?? ''} onRefresh={loadAdminProfiles} onSave={handleManagedProfileUpdate} onCreate={handleManagedProfileCreate} onDelete={handleManagedProfileDelete} /> : <section className="panel access-denied"><ShieldCheck size={30} /><h2>لا تملك صلاحية الوصول</h2><p>هذه الصفحة متاحة لمسؤول النظام النشط فقط.</p><button className="button primary" onClick={() => setView('overview')}>العودة للرئيسية</button></section>)}
         </div>
@@ -971,9 +982,9 @@ function App() {
   )
 }
 
-function ImportReadingsView({ fileName, rows, skipped, busy, onFile, onCommit, onClear }: { fileName: string; rows: Reading[]; skipped: number; busy: boolean; onFile: (event: ChangeEvent<HTMLInputElement>) => Promise<void>; onCommit: () => void; onClear: () => void }) {
+function ImportReadingsView({ fileName, message, rows, skipped, busy, onFile, onCommit, onClear }: { fileName: string; message: string; rows: Reading[]; skipped: number; busy: boolean; onFile: (event: ChangeEvent<HTMLInputElement>) => Promise<void>; onCommit: () => void; onClear: () => void }) {
   const input = useRef<HTMLInputElement>(null)
-  return <section className="import-view"><div className="view-heading"><div><p className="section-kicker">استيراد البيانات</p><h2>استيراد قراءات من ملف</h2><p className="muted-copy">ارفع ملف CSV أو Excel صادرًا من جهازك أو تطبيقك، ثم راجع القراءات قبل حفظها.</p></div><div className="heading-actions"><button className="button primary" onClick={() => input.current?.click()} disabled={busy}><Upload size={17} /> {busy ? 'جارٍ قراءة الملف…' : 'اختيار ملف'}</button><input ref={input} type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={(event) => void onFile(event)} /></div></div><div className="import-guide panel"><FileSpreadsheet size={24} /><div><strong>الأعمدة المدعومة</strong><p>التاريخ، الوقت، سكر الدم، العلامة، نوع الطعام، وصف الوجبة، الكربوهيدرات، ملاحظات. يقبل التطبيق أسماء عربية أو إنجليزية شائعة.</p></div></div>{fileName && <p className="file-note"><Check size={14} /> الملف: {fileName}</p>}{rows.length > 0 && <><div className="import-result-bar"><strong>{rows.length} قراءة جاهزة للاستيراد</strong><span>{skipped ? `تم تجاهل ${skipped} صفوف غير صالحة أو مكررة` : 'لم يتم العثور على تكرار'}</span></div><div className="panel import-preview"><div className="import-preview-head"><span>التاريخ والوقت</span><span>القراءة</span><span>العلامة</span><span>الوجبة</span></div>{rows.slice(0, 50).map((row) => <div className="import-row" key={row.id}><span>{row.date} · {row.time}</span><strong>{row.value} مج/دل</strong><span className={tagClass(row.tag)}>{row.tag}</span><span>{row.meal || '—'}</span></div>)}</div><div className="form-actions import-actions"><button className="button secondary" onClick={onClear}>إلغاء</button><button className="button primary" onClick={onCommit}>استيراد وحفظ {rows.length} قراءة</button></div></>}{!rows.length && !busy && <div className="panel empty-state import-empty"><FileSpreadsheet size={34} /><h3>لم تختر ملفًا بعد</h3><p>اختر ملف CSV أو Excel للبدء. لن تُحفظ أي قراءة قبل مراجعتك.</p></div>}</section>
+  return <section className="import-view"><div className="view-heading"><div><p className="section-kicker">استيراد البيانات</p><h2>استيراد قراءات من ملف</h2><p className="muted-copy">ارفع ملف CSV أو Excel صادرًا من جهازك أو تطبيقك، ثم راجع القراءات قبل حفظها.</p></div><div className="heading-actions"><button className="button primary" onClick={() => input.current?.click()} disabled={busy}><Upload size={17} /> {busy ? 'جارٍ قراءة الملف…' : 'اختيار ملف'}</button><input ref={input} type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={(event) => void onFile(event)} /></div></div><div className="import-guide panel"><FileSpreadsheet size={24} /><div><strong>الأعمدة المدعومة</strong><p>التاريخ، الوقت، سكر الدم، العلامة، نوع الطعام، وصف الوجبة، الكربوهيدرات، ملاحظات. يقبل التطبيق أسماء عربية أو إنجليزية شائعة.</p></div></div>{message && <div className="alert-note success"><Info size={16} /><p>{message}</p></div>}{fileName && <p className="file-note"><Check size={14} /> الملف: {fileName}</p>}{rows.length > 0 && <><div className="import-result-bar"><strong>{rows.length} قراءة جاهزة للاستيراد</strong><span>{skipped ? `تم تجاهل ${skipped} صفوف غير صالحة أو مكررة` : 'لم يتم العثور على تكرار'}</span></div><div className="panel import-preview"><div className="import-preview-head"><span>التاريخ والوقت</span><span>القراءة</span><span>العلامة</span><span>الوجبة</span></div>{rows.slice(0, 50).map((row) => <div className="import-row" key={row.id}><span>{row.date} · {row.time}</span><strong>{row.value} مج/دل</strong><span className={tagClass(row.tag)}>{row.tag}</span><span>{row.meal || '—'}</span></div>)}</div><div className="form-actions import-actions"><button className="button secondary" onClick={onClear}>إلغاء</button><button className="button primary" onClick={onCommit}>استيراد وحفظ {rows.length} قراءة</button></div></>}{!rows.length && !busy && <div className="panel empty-state import-empty"><FileSpreadsheet size={34} /><h3>لم تختر ملفًا بعد</h3><p>اختر ملف CSV أو Excel للبدء. لن تُحفظ أي قراءة قبل مراجعتك.</p></div>}</section>
 }
 
 function AdminView({ profiles, loading, error, currentUserId, onRefresh, onSave, onCreate, onDelete }: { profiles: ProfileRecord[]; loading: boolean; error: string; currentUserId: string; onRefresh: () => Promise<void>; onSave: (id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) => Promise<void>; onCreate: (payload: { email: string; password: string; first_name: string; last_name: string; birth_date: string; role: ProfileRecord['role']; status: ProfileRecord['status'] }) => Promise<void>; onDelete: (id: string) => Promise<void> }) {
