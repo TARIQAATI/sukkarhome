@@ -163,7 +163,7 @@ const rowToImportedReading = (row: Record<string, unknown>, index: number): Read
   const time = excelTimeToInput(importValue(row, ['الوقت', 'time', 'measuredtime', 'measurementtime']) || combinedDate)
   const rawValue = String(importValue(row, ['سكرالدم', 'سكر', 'glucose', 'glucosevalue', 'bloodglucose', 'value', 'reading'])).replace(',', '.')
   const value = Number(rawValue.replace(/[^\d.]/g, ''))
-  if (!date || !Number.isFinite(value) || value < 20 || value > 600) return null
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(value) || value < 20 || value > 600) return null
   const rawTag = String(importValue(row, ['العلامة', 'tag', 'readingtag', 'readingtype'])).trim()
   const tag: Tag = rawTag.includes('صيام') || /fast/i.test(rawTag) ? 'صيام' : rawTag.includes('بعد') || /post|after/i.test(rawTag) ? 'بعد الطعام' : 'قبل الطعام'
   return { id: `import-${Date.now()}-${index}-${crypto.randomUUID()}`, date, time: time || '00:00', value, meal: String(importValue(row, ['وصفالوجبة', 'meal', 'food', 'description'])), foodType: String(importValue(row, ['نوعالطعام', 'foodtype', 'foodcategory'])), carbs: String(importValue(row, ['الكربوهيدرات', 'carbs', 'carbohydrates'])), tag, notes: String(importValue(row, ['ملاحظات', 'notes', 'note'])), source: 'استيراد ملف' }

@@ -126,7 +126,7 @@ export async function upsertMyReadings(readings: CloudReading[]) {
 
   // لا ترفع بيانات العرض التجريبية إلى حساب المستخدم.
   const rows = readings
-    .filter((reading) => reading.source !== 'تجريبي')
+    .filter((reading) => reading.source !== 'تجريبي' && /^\d{4}-\d{2}-\d{2}$/.test(reading.date) && /^\d{2}:\d{2}$/.test(reading.time) && Number.isFinite(reading.value))
     .map((reading) => toCloudRow(reading, userResult.user.id))
 
   if (rows.length === 0) return []
