@@ -154,8 +154,14 @@ const excelTimeToInput = (value: unknown) => {
     const total = Math.round(value * 24 * 60)
     return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
   }
-  const match = String(value ?? '').match(/(\d{1,2})[:.](\d{2})/)
-  return match ? `${String(Number(match[1]) % 24).padStart(2, '0')}:${match[2]}` : ''
+  const text = String(value ?? '').trim()
+  const match = text.match(/(\d{1,2})[:.](\d{2})(?:\s*([صم]|AM|PM))?/i)
+  if (!match) return ''
+  let hour = Number(match[1]) % 24
+  const meridiem = match[3]?.toLowerCase()
+  if ((meridiem === 'م' || meridiem === 'pm') && hour < 12) hour += 12
+  if ((meridiem === 'ص' || meridiem === 'am') && hour === 12) hour = 0
+  return `${String(hour).padStart(2, '0')}:${match[2]}`
 }
 const rowToImportedReading = (row: Record<string, unknown>, index: number): Reading | null => {
   const combinedDate = importValue(row, ['التاريخوالوقت', 'datetime', 'timestamp', 'measuredat'])
@@ -850,8 +856,17 @@ function App() {
     try {
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
-      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
-      const parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
+      let rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
+      let parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
+      // بعض ملفات Excel العربية تُرجع عناوين الأعمدة بصيغة غير قابلة للمطابقة؛ نستخدم ترتيب النموذج كبديل.
+      if (!parsed.length) {
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
+        rows = matrix.slice(1).map((cells) => ({
+          'التاريخ': cells[0], 'الوقت': cells[1], 'سكر الدم': cells[2], 'العلامة': cells[3],
+          'نوع الطعام': cells[4], 'وصف الوجبة': cells[5], 'الكربوهيدرات': cells[6], 'ملاحظات': cells[7],
+        }))
+        parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
+      }
       const existingKeys = new Set(readings.map((item) => `${item.date}|${item.time}|${item.value}`))
       const unique = parsed.filter((item) => !existingKeys.has(`${item.date}|${item.time}|${item.value}`))
       setImportRows(unique)
