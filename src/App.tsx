@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, Dispatch, RefObject, SetStateAction } from 'react'
 import type { Worker as TesseractWorker } from 'tesseract.js'
+import * as XLSX from 'xlsx'
 import { readMeterDigits } from './lib/meterVision'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { deleteMyReading, getMyProfile, listMyReadings, listProfiles, manageUsers, requestPasswordReset, signIn, signOut, signUp, updatePassword, updateProfile, upsertMyReadings } from './lib/supabaseReadings'
@@ -33,11 +34,13 @@ import {
   ShieldCheck,
   Trash2,
   Utensils,
+  Upload,
+  FileSpreadsheet,
   X,
 } from 'lucide-react'
 
 type Tag = 'صيام' | 'قبل الطعام' | 'بعد الطعام'
-type View = 'overview' | 'log' | 'add' | 'insights' | 'admin'
+type View = 'overview' | 'log' | 'add' | 'insights' | 'admin' | 'import'
 
 type Reading = {
   id: string
@@ -121,6 +124,46 @@ const createEmptyForm = (): FormState => {
 const sortReadings = (items: Reading[]) =>
   [...items].sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`))
 
+const normalizeImportHeader = (value: unknown) => String(value ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '')
+const importValue = (row: Record<string, unknown>, names: string[]) => {
+  const key = Object.keys(row).find((item) => names.includes(normalizeImportHeader(item)))
+  return key ? row[key] : ''
+}
+const excelDateToInput = (value: unknown) => {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return toInputDate(value)
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  if (/^\d+(\.\d+)?$/.test(text) && Number(text) > 20000) {
+    const date = XLSX.SSF.parse_date_code(Number(text))
+    if (date) return `${date.y}-${String(date.m).padStart(2, '0')}-${String(date.d).padStart(2, '0')}`
+  }
+  const normalized = text.replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit))).replace(/[./]/g, '-')
+  const parts = normalized.split('-').map((part) => part.trim())
+  if (parts.length === 3) {
+    if (parts[0].length === 4) return `${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`
+    return `${parts[2].length === 2 ? `20${parts[2]}` : parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`
+  }
+  return ''
+}
+const excelTimeToInput = (value: unknown) => {
+  if (typeof value === 'number' && value >= 0 && value < 1) {
+    const total = Math.round(value * 24 * 60)
+    return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+  }
+  const match = String(value ?? '').match(/(\d{1,2})[:.](\d{2})/)
+  return match ? `${String(Number(match[1]) % 24).padStart(2, '0')}:${match[2]}` : ''
+}
+const rowToImportedReading = (row: Record<string, unknown>, index: number): Reading | null => {
+  const date = excelDateToInput(importValue(row, ['التاريخ', 'date', 'measureddate', 'measurementdate']))
+  const time = excelTimeToInput(importValue(row, ['الوقت', 'time', 'measuredtime', 'measurementtime']))
+  const rawValue = String(importValue(row, ['سكرالدم', 'glucose', 'glucosevalue', 'bloodglucose', 'value'])).replace(',', '.')
+  const value = Number(rawValue.replace(/[^\d.]/g, ''))
+  if (!date || !Number.isFinite(value) || value < 20 || value > 600) return null
+  const rawTag = String(importValue(row, ['العلامة', 'tag', 'readingtag', 'readingtype'])).trim()
+  const tag: Tag = rawTag.includes('صيام') || /fast/i.test(rawTag) ? 'صيام' : rawTag.includes('بعد') || /post|after/i.test(rawTag) ? 'بعد الطعام' : 'قبل الطعام'
+  return { id: `import-${Date.now()}-${index}-${crypto.randomUUID()}`, date, time: time || '00:00', value, meal: String(importValue(row, ['وصفالوجبة', 'meal', 'food', 'description'])), foodType: String(importValue(row, ['نوعالطعام', 'foodtype', 'foodcategory'])), carbs: String(importValue(row, ['الكربوهيدرات', 'carbs', 'carbohydrates'])), tag, notes: String(importValue(row, ['ملاحظات', 'notes', 'note'])), source: 'استيراد ملف' }
+}
+
 const readStored = (): Reading[] => {
   try {
     const saved = localStorage.getItem(storageKey)
@@ -145,7 +188,7 @@ const getValueTone = (value: number, tag?: Tag) => {
 }
 
 const toneText = { low: 'منخفضة — اتبع خطة طبيبك', good: 'ضمن النطاق العام', watch: 'أعلى قليلاً من النطاق العام', high: 'مرتفعة — راجع طبيبك إن تكرر ذلك' }
-const shortLabels: Record<View, string> = { overview: 'الرئيسية', log: 'السجل', add: 'إضافة', insights: 'التحليل', admin: 'الإدارة' }
+const shortLabels: Record<View, string> = { overview: 'الرئيسية', log: 'السجل', add: 'إضافة', insights: 'التحليل', admin: 'الإدارة', import: 'استيراد' }
 
 const tagClass = (tag: Tag) => {
   if (tag === 'صيام') return 'tag tag-fast'
@@ -344,6 +387,10 @@ function App() {
   const [ocrStatus, setOcrStatus] = useState<'idle' | 'reading' | 'success' | 'error'>('idle')
   const [ocrProgress, setOcrProgress] = useState(0)
   const [ocrResult, setOcrResult] = useState<GlucoseImageExtraction | null>(null)
+  const [importRows, setImportRows] = useState<Reading[]>([])
+  const [importSkipped, setImportSkipped] = useState(0)
+  const [importFile, setImportFile] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
   const cameraInput = useRef<HTMLInputElement>(null)
   const resetTap = useRef(0)
   const syncingRef = useRef(false)
@@ -782,6 +829,40 @@ function App() {
     showToast('تم تجهيز ملف CSV يمكن فتحه مباشرةً في Excel.')
   }
 
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setImportBusy(true)
+    setImportFile(file.name)
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
+      const sheet = workbook.Sheets[workbook.SheetNames[0]]
+      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
+      const parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
+      const existingKeys = new Set(readings.map((item) => `${item.date}|${item.time}|${item.value}`))
+      const unique = parsed.filter((item) => !existingKeys.has(`${item.date}|${item.time}|${item.value}`))
+      setImportRows(unique)
+      setImportSkipped(rows.length - unique.length)
+      if (!rows.length) showToast('الملف لا يحتوي على صفوف بيانات.')
+      else if (!unique.length) showToast('لم توجد قراءات جديدة قابلة للاستيراد.')
+      else showToast(`تمت قراءة ${unique.length} قراءة. راجع المعاينة قبل الحفظ.`)
+    } catch (error) {
+      setImportRows([])
+      setImportSkipped(0)
+      showToast(error instanceof Error ? `تعذر قراءة الملف: ${error.message}` : 'تعذر قراءة ملف Excel أو CSV.')
+    } finally { setImportBusy(false) }
+  }
+
+  const commitImportedRows = () => {
+    if (!importRows.length) return
+    setReadings((current) => sortReadings([...importRows, ...current]))
+    showToast(`تم استيراد ${importRows.length} قراءة ومزامنتها.`)
+    setImportRows([])
+    setImportFile('')
+    setView('log')
+  }
+
   const printPDF = () => {
     window.print()
   }
@@ -791,6 +872,7 @@ function App() {
     { id: 'log', label: 'سجل القراءات', icon: ClipboardList },
     { id: 'add', label: 'إضافة قراءة', icon: Plus },
     { id: 'insights', label: 'تحليل ومشاركة', icon: BarChart3 },
+    { id: 'import', label: 'استيراد ملف', icon: Upload },
     ...(currentProfile?.role === 'admin' && currentProfile.status === 'active' ? [{ id: 'admin' as const, label: 'إدارة المستخدمين', icon: ShieldCheck }] : []),
   ]
 
@@ -869,12 +951,14 @@ function App() {
 
           {view === 'insights' && <InsightsView readings={periodReadings} stats={periodStats} weeklyCount={weekReadings.length} missingDays={missingDays} hasDailyLimit={hasDailyLimit} onExport={exportCSV} onPDF={printPDF} onReset={handleResetDemo} />}
 
+          {view === 'import' && <ImportReadingsView fileName={importFile} rows={importRows} skipped={importSkipped} busy={importBusy} onFile={handleImportFile} onCommit={commitImportedRows} onClear={() => { setImportRows([]); setImportFile(''); setImportSkipped(0) }} />}
+
           {view === 'admin' && (isAdmin ? <AdminView profiles={adminProfiles} loading={adminLoading} error={adminError} currentUserId={currentProfile?.id ?? ''} onRefresh={loadAdminProfiles} onSave={handleManagedProfileUpdate} onCreate={handleManagedProfileCreate} onDelete={handleManagedProfileDelete} /> : <section className="panel access-denied"><ShieldCheck size={30} /><h2>لا تملك صلاحية الوصول</h2><p>هذه الصفحة متاحة لمسؤول النظام النشط فقط.</p><button className="button primary" onClick={() => setView('overview')}>العودة للرئيسية</button></section>)}
         </div>
         <footer className="app-footer no-print"><span>سُكّر هوم · أداة متابعة منزلية</span><span>البيانات تبقى على جهازك · <button onClick={() => showToast('هذه الأداة للمراقبة المنزلية ولا تستبدل استشارة الطبيب.')}>تنبيه صحي</button></span></footer>
       </main>
       <nav className={`bottom-nav no-print ${view === 'add' ? 'is-hidden' : ''}`} aria-label="التنقل السريع">
-        {navItems.filter(({ id }) => id !== 'admin').map(({ id, icon: Icon }) => (
+        {navItems.filter(({ id }) => id !== 'admin' && id !== 'import').map(({ id, icon: Icon }) => (
           <button key={id} className={`bottom-item ${view === id ? 'active' : ''} ${id === 'add' ? 'fab' : ''}`} aria-current={view === id ? 'page' : undefined} onClick={() => (id === 'add' ? openAdd() : setView(id))}>
             <Icon size={id === 'add' ? 24 : 20} /><span>{shortLabels[id]}</span>
           </button>
@@ -885,6 +969,11 @@ function App() {
       {toast && <div className="toast" role="status"><Check size={17} /><span>{toast}</span>{undo && <button className="toast-undo" onClick={handleUndo}>تراجع</button>}<button onClick={() => setToast('')} aria-label="إغلاق"><X size={14} /></button></div>}
     </div>
   )
+}
+
+function ImportReadingsView({ fileName, rows, skipped, busy, onFile, onCommit, onClear }: { fileName: string; rows: Reading[]; skipped: number; busy: boolean; onFile: (event: ChangeEvent<HTMLInputElement>) => Promise<void>; onCommit: () => void; onClear: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  return <section className="import-view"><div className="view-heading"><div><p className="section-kicker">استيراد البيانات</p><h2>استيراد قراءات من ملف</h2><p className="muted-copy">ارفع ملف CSV أو Excel صادرًا من جهازك أو تطبيقك، ثم راجع القراءات قبل حفظها.</p></div><div className="heading-actions"><button className="button primary" onClick={() => input.current?.click()} disabled={busy}><Upload size={17} /> {busy ? 'جارٍ قراءة الملف…' : 'اختيار ملف'}</button><input ref={input} type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden onChange={(event) => void onFile(event)} /></div></div><div className="import-guide panel"><FileSpreadsheet size={24} /><div><strong>الأعمدة المدعومة</strong><p>التاريخ، الوقت، سكر الدم، العلامة، نوع الطعام، وصف الوجبة، الكربوهيدرات، ملاحظات. يقبل التطبيق أسماء عربية أو إنجليزية شائعة.</p></div></div>{fileName && <p className="file-note"><Check size={14} /> الملف: {fileName}</p>}{rows.length > 0 && <><div className="import-result-bar"><strong>{rows.length} قراءة جاهزة للاستيراد</strong><span>{skipped ? `تم تجاهل ${skipped} صفوف غير صالحة أو مكررة` : 'لم يتم العثور على تكرار'}</span></div><div className="panel import-preview"><div className="import-preview-head"><span>التاريخ والوقت</span><span>القراءة</span><span>العلامة</span><span>الوجبة</span></div>{rows.slice(0, 50).map((row) => <div className="import-row" key={row.id}><span>{row.date} · {row.time}</span><strong>{row.value} مج/دل</strong><span className={tagClass(row.tag)}>{row.tag}</span><span>{row.meal || '—'}</span></div>)}</div><div className="form-actions import-actions"><button className="button secondary" onClick={onClear}>إلغاء</button><button className="button primary" onClick={onCommit}>استيراد وحفظ {rows.length} قراءة</button></div></>}{!rows.length && !busy && <div className="panel empty-state import-empty"><FileSpreadsheet size={34} /><h3>لم تختر ملفًا بعد</h3><p>اختر ملف CSV أو Excel للبدء. لن تُحفظ أي قراءة قبل مراجعتك.</p></div>}</section>
 }
 
 function AdminView({ profiles, loading, error, currentUserId, onRefresh, onSave, onCreate, onDelete }: { profiles: ProfileRecord[]; loading: boolean; error: string; currentUserId: string; onRefresh: () => Promise<void>; onSave: (id: string, changes: Pick<ProfileRecord, 'first_name' | 'last_name' | 'birth_date' | 'role' | 'status'>) => Promise<void>; onCreate: (payload: { email: string; password: string; first_name: string; last_name: string; birth_date: string; role: ProfileRecord['role']; status: ProfileRecord['status'] }) => Promise<void>; onDelete: (id: string) => Promise<void> }) {

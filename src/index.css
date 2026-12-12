@@ -248,3 +248,7 @@ h3 { font-family: 'Readex Pro', sans-serif; font-size: 15px; letter-spacing: -.3
 }
 
 .form-card .unit-input{margin-top:8px}.form-card .unit-input input{margin-top:0}
+
+/* File import */
+.import-guide{display:flex;align-items:flex-start;gap:12px;color:var(--teal-dark);margin-bottom:15px}.import-guide svg{flex:none}.import-guide strong,.import-guide p{display:block}.import-guide p{color:var(--muted);font-size:11px;line-height:1.8;margin:5px 0 0}.import-result-bar{display:flex;justify-content:space-between;gap:12px;align-items:center;margin:14px 0 10px;font-size:11px}.import-result-bar span{color:var(--muted);font-size:10px}.import-preview{padding:8px 18px;overflow:auto}.import-preview-head,.import-row{min-width:620px;display:grid;grid-template-columns:1fr 120px 120px 1.4fr;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line);font-size:10px}.import-preview-head{color:var(--muted);font-size:9px}.import-row:last-child{border-bottom:0}.import-row strong{color:var(--teal-dark)}.import-actions{justify-content:flex-end}.import-empty{margin-top:18px}.import-empty svg{color:var(--teal)}
+@media(max-width:760px){.import-result-bar{display:block}.import-result-bar span{display:block;margin-top:5px}.import-preview{margin-inline:-2px}.import-actions{display:flex}.import-actions .button{flex:1}}
