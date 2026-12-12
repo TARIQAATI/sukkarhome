@@ -136,7 +136,7 @@ export async function upsertMyReadings(readings: CloudReading[]) {
     .upsert(rows, { onConflict: 'id' })
     .select('*')
 
-  if (error) throw error
+  if (error) throw new Error(`Supabase ${error.code ?? 'error'}: ${error.message}${error.details ? ` — ${error.details}` : ''}`)
   return (data as CloudRow[]).map(fromCloudRow)
 }
 

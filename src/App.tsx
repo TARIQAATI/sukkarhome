@@ -468,7 +468,10 @@ function App() {
   useEffect(() => {
     if (!userEmail || !cloudReady || syncingRef.current) return
     const realReadings = readings.filter((reading) => reading.source !== 'تجريبي')
-    void upsertMyReadings(realReadings).catch(() => showToast('تعذر مزامنة التعديل؛ سيبقى محفوظاً محلياً.'))
+    void upsertMyReadings(realReadings).catch((error) => {
+      const detail = error instanceof Error ? error.message : 'تحقق من جدول glucose_readings وRLS.'
+      showToast(`تعذر مزامنة التعديل؛ حُفظ محلياً. السبب: ${detail}`)
+    })
   }, [readings, userEmail, cloudReady])
 
   useEffect(() => {
