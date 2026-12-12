@@ -384,6 +384,7 @@ function App() {
   const [cloudReady, setCloudReady] = useState(false)
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
   const [profileOpen, setProfileOpen] = useState(false)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [recoveryMode, setRecoveryMode] = useState(false)
   const [sessionChecked, setSessionChecked] = useState(!isSupabaseConfigured)
   const [view, setView] = useState<View>('overview')
@@ -854,13 +855,13 @@ function App() {
     setImportFile(file.name)
     setImportMessage('جارٍ تحليل الصفوف…')
     try {
-      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false, raw: false, dateNF: 'dd/mm/yyyy' })
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
       let rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
       let parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
       // بعض ملفات Excel العربية تُرجع عناوين الأعمدة بصيغة غير قابلة للمطابقة؛ نستخدم ترتيب النموذج كبديل.
       if (!parsed.length) {
-        const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', raw: false })
         rows = matrix.slice(1).map((cells) => ({
           'التاريخ': cells[0], 'الوقت': cells[1], 'سكر الدم': cells[2], 'العلامة': cells[3],
           'نوع الطعام': cells[4], 'وصف الوجبة': cells[5], 'الكربوهيدرات': cells[6], 'ملاحظات': cells[7],
@@ -936,7 +937,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="privacy-note"><ShieldCheck size={17} /><span>{userEmail ? 'مزامنة سحابية محمية' : 'بياناتك محفوظة محلياً على هذا الجهاز'}</span></div>
-          <button className="nav-item muted" onClick={() => showToast('الإعدادات الشخصية ستتوفر في التحديث القادم.')}><Settings2 size={18} /><span>الإعدادات</span></button>
+          <button className="nav-item muted" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)}><Settings2 size={18} /><span>الإعدادات</span></button>
           <button className="profile-chip" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)}><div className="avatar">{initials}</div><div><strong>{userEmail ? `${profile.firstName} ${profile.lastName}`.trim() : 'تسجيل الدخول'}</strong><span>{userEmail ? 'إعدادات الملف وتسجيل الخروج' : 'لمزامنة السجلات بين الأجهزة'}</span></div><MoreHorizontal size={17} /></button>
         </div>
       </aside>
@@ -946,7 +947,7 @@ function App() {
       <main className="main-content">
         <header className="topbar no-print">
           <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">{formatLongDate(today)}</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
-          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="notification-button" onClick={() => showToast('لا توجد تنبيهات جديدة.')} aria-label="الإشعارات"><BellRing size={18} /><i /></button><button className="avatar top-avatar" onClick={() => userEmail ? void handleSignOut() : setAuthOpen(true)} aria-label={userEmail ? 'تسجيل الخروج' : 'تسجيل الدخول'}>{initials}</button></div>
+          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><div className="notification-wrap"><button className="notification-button" onClick={() => setNotificationsOpen((open) => !open)} aria-label="الإشعارات"><BellRing size={18} />{notificationsOpen && <i />}</button>{notificationsOpen && <div className="notification-panel"><strong>التنبيهات</strong><p>لا توجد تنبيهات جديدة.</p><button className="link-button" onClick={() => setNotificationsOpen(false)}>إغلاق</button></div>}</div><button className="avatar top-avatar" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)} aria-label={userEmail ? 'فتح الملف الشخصي' : 'تسجيل الدخول'}>{initials}</button></div>
         </header>
 
         <div className="page-wrap">
