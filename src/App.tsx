@@ -857,15 +857,38 @@ function App() {
     try {
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false, raw: false, dateNF: 'dd/mm/yyyy' })
       const sheet = workbook.Sheets[workbook.SheetNames[0]]
-      let rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
+      const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', raw: false })
+      const headerIndex = matrix.findIndex((cells) => {
+        const headers = cells.map(normalizeImportHeader)
+        return headers.some((header) => header.includes('التاريخ') || header === 'date') &&
+          headers.some((header) => header.includes('سكر') || header.includes('glucose') || header === 'value')
+      })
+      const dataStart = headerIndex >= 0 ? headerIndex + 1 : 0
+      const headers = headerIndex >= 0 ? matrix[headerIndex] : []
+      const indexOf = (names: string[], fallback: number) => {
+        const wanted = names.map(normalizeImportHeader)
+        const found = headers.findIndex((header) => {
+          const normalized = normalizeImportHeader(header)
+          return wanted.some((name) => normalized === name || normalized.includes(name) || name.includes(normalized))
+        })
+        return found >= 0 ? found : fallback
+      }
+      const dateIndex = indexOf(['التاريخ', 'date', 'measureddate', 'measurementdate'], 0)
+      const timeIndex = indexOf(['الوقت', 'time', 'measuredtime', 'measurementtime'], 1)
+      const glucoseIndex = indexOf(['سكرالدم', 'سكر', 'glucose', 'glucosevalue', 'bloodglucose', 'value', 'reading'], 2)
+      const tagIndex = indexOf(['العلامة', 'tag', 'readingtag', 'readingtype'], 3)
+      const mealTypeIndex = indexOf(['نوعالطعام', 'foodtype', 'foodcategory'], 4)
+      const mealIndex = indexOf(['وصفالوجبة', 'meal', 'food', 'description'], 5)
+      const carbsIndex = indexOf(['الكربوهيدرات', 'carbs', 'carbohydrates'], 6)
+      const notesIndex = indexOf(['ملاحظات', 'notes', 'note'], 7)
+      let rows: Record<string, unknown>[] = matrix.slice(dataStart).filter((cells) => cells.some((cell) => String(cell ?? '').trim() !== '')).map((cells) => ({
+        'التاريخ': cells[dateIndex], 'الوقت': cells[timeIndex], 'سكر الدم': cells[glucoseIndex], 'العلامة': cells[tagIndex],
+        'نوع الطعام': cells[mealTypeIndex], 'وصف الوجبة': cells[mealIndex], 'الكربوهيدرات': cells[carbsIndex], 'ملاحظات': cells[notesIndex],
+      }))
       let parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
-      // بعض ملفات Excel العربية تُرجع عناوين الأعمدة بصيغة غير قابلة للمطابقة؛ نستخدم ترتيب النموذج كبديل.
+      // fallback للملفات التي لا تحتوي صف عناوين ويمكن أن تكون فيها أعمدة إضافية.
       if (!parsed.length) {
-        const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', raw: false })
-        rows = matrix.slice(1).map((cells) => ({
-          'التاريخ': cells[0], 'الوقت': cells[1], 'سكر الدم': cells[2], 'العلامة': cells[3],
-          'نوع الطعام': cells[4], 'وصف الوجبة': cells[5], 'الكربوهيدرات': cells[6], 'ملاحظات': cells[7],
-        }))
+        rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
         parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
       }
       const existingKeys = new Set(readings.map((item) => `${item.date}|${item.time}|${item.value}`))
