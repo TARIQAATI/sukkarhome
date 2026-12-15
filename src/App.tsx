@@ -922,6 +922,12 @@ function App() {
     window.print()
   }
 
+  const refreshApplication = () => {
+    if (window.confirm('سيتم تحديث الصفحة. تأكد من حفظ أي بيانات أدخلتها أولاً. هل تريد المتابعة؟')) {
+      window.location.reload()
+    }
+  }
+
   const navItems: { id: View; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'نظرة عامة', icon: LayoutDashboard },
     { id: 'log', label: 'سجل القراءات', icon: ClipboardList },
@@ -972,7 +978,7 @@ function App() {
       <main className="main-content">
         <header className="topbar no-print">
           <div className="topbar-title"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(true)} aria-label="فتح القائمة"><Menu size={21} /></button><div><span className="eyebrow">{formatLongDate(today)}</span><h1>{view === 'overview' ? 'نظرة هادئة على يومك' : navItems.find((item) => item.id === view)?.label}</h1></div></div>
-          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><div className="notification-wrap"><button className="notification-button" onClick={() => setNotificationsOpen((open) => !open)} aria-label="الإشعارات"><BellRing size={18} />{notificationsOpen && <i />}</button>{notificationsOpen && <div className="notification-panel"><strong>التنبيهات</strong><p>لا توجد تنبيهات جديدة.</p><button className="link-button" onClick={() => setNotificationsOpen(false)}>إغلاق</button></div>}</div><button className="avatar top-avatar" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)} aria-label={userEmail ? 'فتح الملف الشخصي' : 'تسجيل الدخول'}>{initials}</button></div>
+          <div className="topbar-actions"><button className="help-button" onClick={() => showToast('تذكير: النتائج المنزلية للمراقبة وليست بديلاً عن الطبيب.')}><CircleHelp size={17} /><span>مساعدة</span></button><button className="refresh-button" onClick={refreshApplication} aria-label="تحديث التطبيق" title="تحديث التطبيق"><RefreshCw size={18} /><span>تحديث</span></button><div className="notification-wrap"><button className="notification-button" onClick={() => setNotificationsOpen((open) => !open)} aria-label="الإشعارات"><BellRing size={18} />{notificationsOpen && <i />}</button>{notificationsOpen && <div className="notification-panel"><strong>التنبيهات</strong><p>لا توجد تنبيهات جديدة.</p><button className="link-button" onClick={() => setNotificationsOpen(false)}>إغلاق</button></div>}</div><button className="avatar top-avatar" onClick={() => userEmail ? setProfileOpen(true) : setAuthOpen(true)} aria-label={userEmail ? 'فتح الملف الشخصي' : 'تسجيل الدخول'}>{initials}</button></div>
         </header>
 
         <div className="page-wrap">
