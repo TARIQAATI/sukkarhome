@@ -891,14 +891,16 @@ function App() {
         rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
         parsed = rows.map(rowToImportedReading).filter((item): item is Reading => Boolean(item))
       }
-      const existingKeys = new Set(readings.map((item) => `${item.date}|${item.time}|${item.value}`))
-      const unique = parsed.filter((item) => !existingKeys.has(`${item.date}|${item.time}|${item.value}`))
-      setImportRows(unique)
-      setImportSkipped(rows.length - unique.length)
-      setImportMessage(unique.length ? `تم العثور على ${unique.length} قراءة صالحة${rows.length - unique.length ? `، وتم تجاهل ${rows.length - unique.length} صفوف غير صالحة أو مكررة.` : '.'}` : `لم يتم العثور على قراءة صالحة. تم فحص ${rows.length} صفوف.`)
+      // لا نحذف القراءات المتطابقة: تكرار النتيجة قد يكون قراءة حقيقية، خصوصًا
+      // عند الاستيراد من جهاز أو ملف يحتوي على قياسات في أوقات مختلفة.
+      const validRows = parsed
+      const skippedRows = rows.length - validRows.length
+      setImportRows(validRows)
+      setImportSkipped(skippedRows)
+      setImportMessage(validRows.length ? `تم العثور على ${validRows.length} قراءة صالحة${skippedRows ? `، وتم تجاهل ${skippedRows} صفوف غير صالحة فقط.` : '.'}` : `لم يتم العثور على قراءة صالحة. تم فحص ${rows.length} صفوف.`)
       if (!rows.length) showToast('الملف لا يحتوي على صفوف بيانات.')
-      else if (!unique.length) showToast('لم توجد قراءات جديدة قابلة للاستيراد.')
-      else showToast(`تمت قراءة ${unique.length} قراءة. راجع المعاينة قبل الحفظ.`)
+      else if (!validRows.length) showToast('لم توجد قراءات صالحة قابلة للاستيراد.')
+      else showToast(`تمت قراءة ${validRows.length} قراءة، بما فيها القراءات المتكررة. راجع المعاينة قبل الحفظ.`)
     } catch (error) {
       setImportRows([])
       setImportSkipped(0)
