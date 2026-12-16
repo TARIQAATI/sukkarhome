@@ -7,9 +7,13 @@
   "scripts": {
     "dev": "vite",
     "build": "node scripts/build.mjs",
+    "build:android": "node scripts/build-android.mjs",
+    "android:sync": "pnpm run build:android && cap sync android",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
     "@supabase/supabase-js": "^2.57.0",
     "@vitejs/plugin-react": "^4.3.4",
     "lucide-react": "^0.468.0",
@@ -21,6 +25,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0"

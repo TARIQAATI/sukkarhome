@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">سُكّر هوم</string>
+    <string name="title_activity_main">سُكّر هوم</string>
+    <string name="package_name">com.tariqaati.sukkarhome</string>
+    <string name="custom_url_scheme">com.tariqaati.sukkarhome</string>
+</resources>
