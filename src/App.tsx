@@ -82,6 +82,14 @@ const readableSupabaseError = (error: unknown, fallback = 'تعذر إكمال �
   return message || fallback
 }
 
+const isValidReadingTime = (value: string) => {
+  const match = value.match(/^(\d{2}):(\d{2})$/)
+  if (!match) return false
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
+}
+
 const toInputDate = (date: Date) => {
   const offset = date.getTimezoneOffset()
   return new Date(date.getTime() - offset * 60_000).toISOString().slice(0, 10)
@@ -166,10 +174,12 @@ const excelTimeToInput = (value: unknown) => {
   const match = text.match(/(\d{1,2})[:.](\d{2})(?:\s*([صم]|AM|PM))?/i)
   if (!match) return ''
   let hour = Number(match[1]) % 24
+  const minute = Number(match[2])
+  if (minute > 59) return ''
   const meridiem = match[3]?.toLowerCase()
   if ((meridiem === 'م' || meridiem === 'pm') && hour < 12) hour += 12
   if ((meridiem === 'ص' || meridiem === 'am') && hour === 12) hour = 0
-  return `${String(hour).padStart(2, '0')}:${match[2]}`
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
 const rowToImportedReading = (row: Record<string, unknown>, index: number): Reading | null => {
   const combinedDate = importValue(row, ['التاريخوالوقت', 'datetime', 'timestamp', 'measuredat'])
@@ -177,7 +187,7 @@ const rowToImportedReading = (row: Record<string, unknown>, index: number): Read
   const time = excelTimeToInput(importValue(row, ['الوقت', 'time', 'measuredtime', 'measurementtime']) || combinedDate)
   const rawValue = String(importValue(row, ['سكرالدم', 'سكر', 'glucose', 'glucosevalue', 'bloodglucose', 'value', 'reading'])).replace(',', '.')
   const value = Number(rawValue.replace(/[^\d.]/g, ''))
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(value) || value < 20 || value > 600) return null
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !isValidReadingTime(time || '00:00') || !Number.isFinite(value) || value < 20 || value > 600) return null
   const rawTag = String(importValue(row, ['العلامة', 'tag', 'readingtag', 'readingtype'])).trim()
   const tag: Tag = rawTag.includes('صيام') || /fast/i.test(rawTag) ? 'صيام' : rawTag.includes('بعد') || /post|after/i.test(rawTag) ? 'بعد الطعام' : 'قبل الطعام'
   return { id: `import-${Date.now()}-${index}-${crypto.randomUUID()}`, date, time: time || '00:00', value, meal: String(importValue(row, ['وصفالوجبة', 'meal', 'food', 'description'])), foodType: String(importValue(row, ['نوعالطعام', 'foodtype', 'foodcategory'])), carbs: String(importValue(row, ['الكربوهيدرات', 'carbs', 'carbohydrates'])), tag, notes: String(importValue(row, ['ملاحظات', 'notes', 'note'])), source: 'استيراد ملف' }

@@ -34,6 +34,14 @@ function requireSupabase() {
   return supabase
 }
 
+function isValidCloudTime(value: string) {
+  const match = value.match(/^(\d{2}):(\d{2})$/)
+  if (!match) return false
+  const hour = Number(match[1])
+  const minute = Number(match[2])
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
+}
+
 export async function signUp(email: string, password: string, profile: { firstName: string; lastName: string; birthDate: string }) {
   const client = requireSupabase()
   return client.auth.signUp({
@@ -126,7 +134,7 @@ export async function upsertMyReadings(readings: CloudReading[]) {
 
   // لا ترفع بيانات العرض التجريبية إلى حساب المستخدم.
   const rows = readings
-    .filter((reading) => reading.source !== 'تجريبي' && /^\d{4}-\d{2}-\d{2}$/.test(reading.date) && /^\d{2}:\d{2}$/.test(reading.time) && Number.isFinite(reading.value))
+    .filter((reading) => reading.source !== 'تجريبي' && /^\d{4}-\d{2}-\d{2}$/.test(reading.date) && isValidCloudTime(reading.time) && Number.isFinite(reading.value))
     .map((reading) => toCloudRow(reading, userResult.user.id))
 
   if (rows.length === 0) return []
