@@ -74,6 +74,14 @@ const storageKey = 'sukkarhome-readings-v1'
 const tagOptions: Tag[] = ['صيام', 'قبل الطعام', 'بعد الطعام']
 const foodOptions = ['منزلي', 'خبز وحبوب', 'أرز ومعكرونة', 'فواكه', 'حلويات', 'مشروبات', 'مطعم', 'أخرى']
 
+const readableSupabaseError = (error: unknown, fallback = 'تعذر إكمال العملية.') => {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  if (/load failed|failed to fetch|network|dns|fetch/i.test(message)) {
+    return 'تعذر الاتصال بخدمة Supabase. تحقق من اتصال الإنترنت وأن مشروع Supabase فعال.'
+  }
+  return message || fallback
+}
+
 const toInputDate = (date: Date) => {
   const offset = date.getTimezoneOffset()
   return new Date(date.getTime() - offset * 60_000).toISOString().slice(0, 10)
@@ -421,12 +429,22 @@ function App() {
     if (!client) return
     let active = true
     const loadCloud = async () => {
-      const { data } = await client.auth.getSession()
+      let sessionData: Awaited<ReturnType<typeof client.auth.getSession>>['data']
+      try {
+        sessionData = (await client.auth.getSession()).data
+      } catch (error) {
+        console.error('Supabase session load failed', error)
+        if (active) {
+          setSessionChecked(true)
+          setAuthError(readableSupabaseError(error, 'تعذر التحقق من جلسة الدخول.'))
+        }
+        return
+      }
       if (!active) return
-      setUserEmail(data.session?.user.email ?? null)
-      const metadata = data.session?.user.user_metadata ?? {}
+      setUserEmail(sessionData.session?.user.email ?? null)
+      const metadata = sessionData.session?.user.user_metadata ?? {}
       setProfile({ firstName: metadata.first_name ?? '', lastName: metadata.last_name ?? '', birthDate: metadata.birth_date ?? '' })
-      if (data.session) {
+      if (sessionData.session) {
         try {
           const ownProfile = await getMyProfile()
           if (active) setCurrentProfile(ownProfile)
@@ -438,7 +456,7 @@ function App() {
         setCurrentProfile(null)
       }
       setSessionChecked(true)
-      if (!data.session) return
+      if (!sessionData.session) return
       try {
         syncingRef.current = true
         const cloudReadings = await listMyReadings()
@@ -452,7 +470,7 @@ function App() {
         setCloudReady(true)
       } catch (error) {
         console.error('Supabase cloud load failed', error)
-        const message = error instanceof Error ? error.message : 'تحقق من جدول glucose_readings وRLS.'
+      const message = readableSupabaseError(error, 'تحقق من جدول glucose_readings وRLS.')
         showToast(`تعذر تحميل السجلات السحابية: ${message}`)
       } finally {
         syncingRef.current = false
@@ -588,7 +606,7 @@ function App() {
       setAuthError('')
       showToast(authMode === 'signin' ? 'تم تسجيل الدخول والمزامنة.' : 'تم إنشاء الحساب. تحقق من بريدك إذا طلب Supabase ذلك.')
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'تعذر إكمال العملية.'
+      const message = readableSupabaseError(error)
       setAuthError(message)
       showToast(message)
     } finally {
